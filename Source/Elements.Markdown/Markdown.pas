@@ -7,10 +7,16 @@ type
   MarkdownDialect = public enum (CommonMark, GitHub);
 
   MarkdownUrlRewriter = public block(aUrl: not nullable String): nullable String;
+  MarkdownInlineHtmlFilter = public block(aTag: not nullable String): Boolean;
+  MarkdownBlockHtmlFilter = public block(aOpeningTag: not nullable String): Boolean;
 
   MarkdownOptions = public class
   public
     property AllowRawHtml: Boolean;
+    // Opt in to individual inline tags while keeping raw HTML escaped by default.
+    property AllowInlineHtml: nullable MarkdownInlineHtmlFilter;
+    // Filter opening tags for block containers whose contents are rendered as Markdown.
+    property AllowBlockHtml: nullable MarkdownBlockHtmlFilter;
     // Return nil to preserve the destination, or an empty string to clear it.
     property RewriteUrl: nullable MarkdownUrlRewriter;
     property EnableTables: Boolean;
@@ -1000,9 +1006,16 @@ type
             continue;
           end;
         end;
-        if aOptions.AllowRawHtml and (aText[i] = '<') then begin
+        if (aText[i] = '<') and (aOptions.AllowRawHtml or assigned(aOptions.AllowInlineHtml)) then begin
           var lEnd := RawHtmlEnd(aText, i);
-          if lEnd >= 0 then begin lOutput.Append(aText.Substring(i, lEnd - i + 1)); i := lEnd + 1; continue; end;
+          if lEnd >= 0 then begin
+            var lTag := aText.Substring(i, lEnd - i + 1);
+            if aOptions.AllowRawHtml or aOptions.AllowInlineHtml(lTag) then begin
+              lOutput.Append(lTag);
+              i := lEnd + 1;
+              continue;
+            end;
+          end;
         end;
         if aOptions.EnableAutolinks and (aText[i] = '<') then begin
           var lEnd := aText.IndexOf('>', i + 1);
@@ -1162,11 +1175,53 @@ type
       aOutput.Append("</ul>" + #10);
     end;
 
+    class method FilteredHtmlBlock(aLine: not nullable String; aOptions: not nullable MarkdownOptions;
+      aFootnotes: nullable MarkdownFootnotes; aClosingTags: not nullable Stack<String>;
+      aOutput: nullable StringBuilder): Boolean;
+    begin
+      var lLine := aLine.Trim as not nullable;
+      if not lLine.StartsWith("<") then
+        exit false;
+      var lLower := lLine.ToLowerInvariant as not nullable;
+      if (aClosingTags.Count > 0) and (lLower = aClosingTags.Peek) then begin
+        if assigned(aOutput) then
+          aOutput.Append(aClosingTags.Pop).Append(#10);
+        exit true;
+      end;
+      if (length(lLine) < 3) or not IsAsciiLetter(lLine[1]) then
+        exit false;
+      var lEnd := RawHtmlEnd(lLine, 0);
+      if (lEnd < 0) or (lLine[lEnd - 1] = '/') then
+        exit false;
+      var lOpening := lLine.Substring(0, lEnd + 1) as not nullable;
+      if not aOptions.AllowBlockHtml(lOpening) then
+        exit false;
+
+      var lNameEnd := 2;
+      while IsHtmlTagNameCharacter(lLine[lNameEnd]) do
+        inc(lNameEnd);
+      var lClosing := "</" + lLower.Substring(1, lNameEnd - 1) + ">";
+      var lBody := lLine.Substring(lEnd + 1) as not nullable;
+      if (length(lBody) > 0) and not lLower.EndsWith(lClosing) then
+        exit false;
+
+      if assigned(aOutput) then begin
+        aOutput.Append(lOpening);
+        if length(lBody) = 0 then
+          aClosingTags.Push(lClosing)
+        else
+          aOutput.Append(&Inline(lBody.Substring(0, length(lBody) - length(lClosing)), aOptions, aFootnotes)).Append(lClosing);
+        aOutput.Append(#10);
+      end;
+      exit true;
+    end;
+
     class method RenderBlocks(lLines: not nullable List<String>; lOutput: not nullable StringBuilder;
       aOptions: not nullable MarkdownOptions; aFootnotes: nullable MarkdownFootnotes;
       lHeadings: not nullable Dictionary<String, Integer>; var lContainsMermaid: Boolean);
     begin
       var i := 0;
+      var lClosingTags := if assigned(aOptions.AllowBlockHtml) then new Stack<String> else nil;
       while i < lLines.Count do begin
         if IsBlank(lLines[i]) then begin
           inc(i);
@@ -1205,6 +1260,10 @@ type
             inc(i);
           if lFenceInfo:ToLower = "mermaid" then begin lOutput.Append("<pre class=""elements-markdown-mermaid mermaid"">"); lOutput.Append(EscapeText(lCode.ToString)); lOutput.Append("</pre>" + #10); lContainsMermaid := true; end
           else begin lOutput.Append("<pre><code"); if lFenceInfo.Length > 0 then lOutput.Append(" class=""language-" + EscapeAttribute(lFenceInfo) + """"); lOutput.Append(">"); lOutput.Append(EscapeText(lCode.ToString)); lOutput.Append("</code></pre>" + #10); end;
+          continue;
+        end;
+        if assigned(lClosingTags) and FilteredHtmlBlock(lLines[i], aOptions, aFootnotes, lClosingTags, lOutput) then begin
+          inc(i);
           continue;
         end;
         var lHeadingText: String;
@@ -1269,6 +1328,8 @@ type
         var lParagraph := new StringBuilder;
         while (i < lLines.Count) and not IsBlank(lLines[i]) do begin
           if lParagraph.Length > 0 then begin
+            if assigned(lClosingTags) and FilteredHtmlBlock(lLines[i], aOptions, aFootnotes, lClosingTags, nil) then
+              break;
             var lInterruptHeadingText: String;
             if HeadingLevel(lLines[i], out lInterruptHeadingText, aOptions.UseLegacyHeadingIds) > 0 then
               break;
@@ -1289,6 +1350,9 @@ type
         end;
         lOutput.Append("<p>" + &Inline(lParagraph.ToString, aOptions, aFootnotes).Replace(String(#10), "<br />" + #10) + "</p>" + #10);
       end;
+      if assigned(lClosingTags) then
+        while lClosingTags.Count > 0 do
+          lOutput.Append(lClosingTags.Pop).Append(#10);
     end;
 
   public
