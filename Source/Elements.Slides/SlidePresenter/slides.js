@@ -4,14 +4,36 @@ const position = document.querySelector('#position');
 const previous = document.querySelector('#previous');
 const next = document.querySelector('#next');
 const present = document.querySelector('#present');
+const captionControls = document.querySelector('#captions');
+const languageSelect = document.querySelector('#language');
 const overview = document.querySelector('#overview');
 const exportedDeck = document.querySelector('#exported-deck');
 const presenter = !exportedDeck && new URLSearchParams(location.search).get('presentation') !== '1';
 const deckQuery = presenter ? '?presenter=1' : '';
+const toolbar = presenter && window.webkit?.messageHandlers?.slidesToolbar;
+let lastToolbarState;
+function updateNativeToolbar() {
+  if (!toolbar) return;
+  const state = JSON.stringify({
+    position: position.value, previous: !previous.disabled, next: !next.disabled,
+    nextTitle: next.title, language: languageSelect.value,
+    languages: languageSelect.hidden ? [] : Array.from(languageSelect.options, option => ({
+      code: option.value, title: option.textContent
+    }))
+  });
+  if (state !== lastToolbarState) toolbar.postMessage(state);
+  lastToolbarState = state;
+}
 let queuedPosition = Promise.resolve();
 let pendingUpdates = 0;
 let stateVersion = 0;
+let positionVersion = 0;
+let audienceLanguage = 'original';
+let availableLanguages;
 let deck;
+let observedDeckRevision;
+let themeError;
+let themeStyle;
 let current = 1;
 let step = 0;
 let renderStep;
@@ -19,13 +41,18 @@ let displayedPage;
 let previewedPage;
 let previewStep;
 let synchronizedPosition;
+let pendingSourceSlide;
+let sourceCursorRequest;
+let refreshTimer;
+let refreshingDeck = false;
+let deckRefreshRequested = false;
 let mermaid;
 let diagramSequence = 0;
 let timers;
 
 async function request(query = '') {
   const response = await fetch('deck' + query, { cache: 'no-store' });
-  if (!response.ok) throw new Error('Could not load the deck. Check the Markdown file and save again.');
+  if (!response.ok) throw new Error('Could not load the deck. Check the Markdown file.');
   return response;
 }
 
@@ -70,15 +97,19 @@ function codeRanges(code, group) {
     const [first, last = first] = range.trim().split('-').map(Number);
     const end = Math.min(last, lineCount);
     if (first < 1 || first > end) return [];
-    const top = (first - 1) * 1.45;
-    const height = (end - first + 1) * 1.45;
-    return [`linear-gradient(#cad9f3, #cad9f3) 0 ${top}em / 100% ${height}em no-repeat`];
+    const top = first - 1;
+    const height = end - first + 1;
+    return [`linear-gradient(#cad9f3, #cad9f3) 0 ${top}lh / 100% ${height}lh no-repeat`];
   });
   return highlights.join(', ');
 }
 
+function codeInfo(code) {
+  return code.getAttribute('class')?.match(/^language-([\w#+.-]+)(?:\s+\{([\d,|* -]+)\})?$/);
+}
+
 function prepareCode(code) {
-  const info = code.getAttribute('class')?.match(/^language-([\w#+.-]+)(?:\s+\{([\d,|* -]+)\})?$/);
+  const info = codeInfo(code);
   if (!info) return [];
   const [, language, ranges] = info;
   code.className = 'language-' + language;
@@ -86,12 +117,38 @@ function prepareCode(code) {
   return ranges?.split('|').map(group => codeRanges(code, group.trim())) ?? [];
 }
 
+function revealElements(container) {
+  for (const group of container.querySelectorAll('[data-reveal="list"]')) {
+    for (const item of group.querySelectorAll(':scope > :is(ul, ol) > li')) {
+      item.dataset.reveal = 'click';
+    }
+  }
+  return container.querySelectorAll('[data-reveal="click"], [data-reveal="after"], pre > code');
+}
+
+function revealCount(page) {
+  const template = document.createElement('template');
+  template.innerHTML = page.html;
+  let count = 0;
+  for (const element of revealElements(template.content)) {
+    if (element.dataset.reveal === 'click') count += Number(element.dataset.revealDelay ?? 1);
+    else if (!element.dataset.reveal) count += (codeInfo(element)?.[2]?.split('|').length ?? 1) - 1;
+  }
+  return count;
+}
+
 function renderSlide(container, page) {
   container.innerHTML = page?.html ?? '';
+  for (const paragraph of container.querySelectorAll('p:has(> br)')) {
+    if (!paragraph.textContent.trim() && Array.from(paragraph.children).every(child => child.localName === 'br')) {
+      paragraph.classList.add('slide-break');
+    }
+  }
   container.dataset.layout = page?.layout ?? 'default';
   container.dataset.theme = page?.theme ?? '';
   container.scrollTop = 0;
   const style = page?.style ?? {};
+  container.toggleAttribute('data-custom-style', Boolean(page?.style));
   const fonts = {
     myriad: 'myriad-pro, "Myriad Pro", system-ui, sans-serif',
     system: 'system-ui, sans-serif',
@@ -118,17 +175,11 @@ function renderSlide(container, page) {
     frame.append(logo);
   }
 
-  for (const group of container.querySelectorAll('[data-reveal="list"]')) {
-    for (const item of group.querySelectorAll(':scope > :is(ul, ol) > li')) {
-      item.dataset.reveal = 'click';
-    }
-  }
-
   const updates = [];
   let lastStep = 0;
-  for (const element of container.querySelectorAll('[data-reveal="click"], [data-reveal="after"], pre > code')) {
+  for (const element of revealElements(container)) {
     if (element.dataset.reveal) {
-      if (element.dataset.reveal === 'click') lastStep += 1;
+      if (element.dataset.reveal === 'click') lastStep += Number(element.dataset.revealDelay ?? 1);
       const revealAt = lastStep;
       updates.push(value => {
         element.classList.toggle('unrevealed', value < revealAt);
@@ -174,7 +225,18 @@ function show(number, reveal = 0) {
   if (!renderStep || page !== displayedPage) {
     displayedPage = page;
     renderStep = renderSlide(slide, page);
-    if (presenter) document.querySelector('#notes').innerHTML = page?.notes ?? '';
+    if (presenter) {
+      document.querySelector('#notes').innerHTML = page?.notes ?? '';
+      const diagnostics = document.querySelector('#slide-diagnostics');
+      if (diagnostics) {
+        diagnostics.replaceChildren(...(page?.diagnostics ?? []).map(message => {
+          const item = document.createElement('li');
+          item.textContent = message;
+          return item;
+        }));
+        diagnostics.hidden = !diagnostics.childElementCount;
+      }
+    }
   }
   step = Math.max(0, Math.min(reveal, renderStep.lastStep));
   renderStep.apply(step);
@@ -190,6 +252,7 @@ function show(number, reveal = 0) {
   const nextLabel = moreToReveal ? 'Reveal next step' : 'Next slide';
   next.title = nextLabel + ' (→)';
   next.setAttribute('aria-label', nextLabel);
+  updateNativeToolbar();
   if (count) history.replaceState(null, '', '#' + current + (step ? '.' + step : ''));
   const slideButtons = document.querySelectorAll('#slide-list button');
   slideButtons.forEach((button, index) => {
@@ -236,25 +299,123 @@ function updateOverview() {
 }
 
 async function refresh() {
+  clearTimeout(refreshTimer);
+  if (refreshingDeck) {
+    deckRefreshRequested = true;
+    return;
+  }
+  refreshingDeck = true;
+  const cursorRequest = sourceCursorRequest;
   try {
-    const revision = deck ? await (await request('?revision=1')).text() : null;
-    if (!deck || revision !== deck.revision) {
-      loadDeck(await (await request(deckQuery)).json());
+    const revision = deck ? await (await request(presenter ? '?presenter=1&revision=1' : '?revision=1')).text() : null;
+    const value = !deck || revision !== observedDeckRevision ? await (await request(deckQuery)).json() : undefined;
+    const cursorSlide = cursorRequest === sourceCursorRequest ? cursorRequest?.slide : undefined;
+    if (value) {
+      observedDeckRevision = value.revision;
+      themeError = value.styleError;
+      if (!themeError || !value.themePackage || deck?.themePackage !== value.themePackage) {
+        loadDeck(value, cursorSlide);
+        if (cursorSlide) sourceCursorRequest = undefined;
+      }
+    } else if (cursorSlide && !themeError) {
+      if (cursorSlide !== current) show(cursorSlide);
+      sourceCursorRequest = undefined;
     }
-    status.textContent = deck.slides.length ? '' : 'Add a slide to the Markdown file and save.';
+    status.textContent = (presenter && themeError) || (deck.slides.length ? '' : 'Add a slide to the Markdown file.');
   } catch (error) {
     status.textContent = error.message;
   } finally {
-    setTimeout(refresh, 1000);
+    refreshingDeck = false;
+    refreshTimer = setTimeout(refresh, deckRefreshRequested ? 0 : 1000);
+    deckRefreshRequested = false;
   }
 }
 
-function loadDeck(value) {
+function installThemeCss(css) {
+  if (!css && !themeStyle) return;
+  themeStyle ??= document.head.appendChild(document.createElement('style'));
+  if (!css) {
+    themeStyle.textContent = '';
+    return;
+  }
+  // Use parsed rules so a package cannot close the scope or add global selectors.
+  const input = new CSSStyleSheet();
+  input.replaceSync(css);
+  const scopedRules = rules => Array.from(rules, rule => {
+    if (rule instanceof CSSStyleRule) return rule.cssText;
+    if (rule instanceof CSSMediaRule) return `@media ${rule.conditionText} { ${scopedRules(rule.cssRules)} }`;
+    if (rule instanceof CSSSupportsRule) return `@supports ${rule.conditionText} { ${scopedRules(rule.cssRules)} }`;
+    return '';
+  }).join('\n');
+  const fonts = Array.from(input.cssRules, rule => rule instanceof CSSFontFaceRule ? rule.cssText : '').join('\n');
+  themeStyle.textContent = `${fonts}\n@scope (.slide) {\n${scopedRules(input.cssRules)}\n}`;
+}
+
+function loadDeck(value, sourceSlide = pendingSourceSlide) {
+  installThemeCss(value.themeCss);
   deck = value;
+  if (captionControls) captionControls.hidden = !(presenter && value.hasCaptionControls);
   document.title = deck.title + (presenter ? ' · Presenter' : ' · Presentation');
-  if (presenter) updateOverview();
-  show(...(synchronizedPosition ?? addressSlide()));
+  if (presenter) {
+    updateOverview();
+    void updateLanguages(value);
+  }
+  if (sourceSlide) show(sourceSlide, sourceSlide === current ? step : 0);
+  else show(...(synchronizedPosition ?? addressSlide()));
+  pendingSourceSlide = undefined;
   synchronizedPosition = undefined;
+}
+
+function languageLabel(tag) {
+  if (!tag) return 'Original';
+  try {
+    const name = new Intl.DisplayNames([tag], { type: 'language' }).of(tag) ?? tag;
+    const locale = new Intl.Locale(tag);
+    const region = locale.region ?? (locale.language === 'pap' ? 'CW' : locale.maximize().region);
+    const flag = /^[A-Z]{2}$/.test(region ?? '')
+      ? String.fromCodePoint(...Array.from(region, letter => 0x1F1E6 + letter.charCodeAt(0) - 65))
+      : '';
+    return flag ? `${flag} ${name}` : name;
+  } catch {
+    return tag;
+  }
+}
+
+async function updateLanguages(value) {
+  availableLanguages = undefined;
+  if (!value.languages?.length) {
+    languageSelect.hidden = true;
+    availableLanguages = ['original'];
+    syncLanguageSelect();
+    return;
+  }
+  const counts = value.slides.map(revealCount);
+  const available = await Promise.all(value.languages.map(async tag => {
+    try {
+      const variant = await (await request('?language=' + encodeURIComponent(tag))).json();
+      return variant.language === tag && variant.slides.length === counts.length &&
+        variant.slides.every((page, index) => revealCount(page) === counts[index]) ? tag : null;
+    } catch {
+      return null;
+    }
+  }));
+  if (deck !== value) return;
+  const translations = available.filter(Boolean);
+  availableLanguages = ['original', ...translations];
+  languageSelect.replaceChildren(new Option(languageLabel(value.sourceLanguage), 'original'),
+    ...translations.map(tag => new Option(languageLabel(tag), tag)));
+  languageSelect.hidden = translations.length === 0;
+  syncLanguageSelect();
+}
+
+function syncLanguageSelect() {
+  if (!presenter || !availableLanguages) return;
+  if (!availableLanguages.includes(audienceLanguage)) {
+    audienceLanguage = 'original';
+    publishState('language=original', 'Could not restore the original audience language.');
+  }
+  languageSelect.value = audienceLanguage;
+  updateNativeToolbar();
 }
 
 function openPresentation() {
@@ -271,16 +432,65 @@ function openOverview() {
 }
 
 function publishPosition(slideNumber, reveal) {
+  publishState(`slide=${slideNumber}&step=${reveal}`, 'Could not synchronize the presentation.');
+}
+
+function publishState(query, errorMessage) {
   pendingUpdates += 1;
   queuedPosition = queuedPosition.then(async () => {
-    const response = await fetch(`state?slide=${slideNumber}&step=${reveal}`, {method: 'POST'});
-    if (!response.ok) throw new Error('Could not synchronize the presentation.');
-    stateVersion = (await response.json()).version;
+    const response = await fetch('state?' + query, {method: 'POST'});
+    if (!response.ok) throw new Error(errorMessage);
+    const state = await response.json();
+    stateVersion = state.version;
+    positionVersion = state.positionVersion ?? positionVersion;
+    audienceLanguage = state.language ?? 'original';
+    syncLanguageSelect();
   }).catch(error => {
     status.textContent = error.message;
+    if (presenter) languageSelect.value = audienceLanguage;
   }).finally(() => {
     pendingUpdates -= 1;
   });
+}
+
+// Page incoming text against the audience window's actual font and width.
+const captionOverlay = document.querySelector('#audience-caption');
+let receivedCaption = '';
+let pendingCaption = '';
+let captionPageStarted = 0;
+
+function showAudienceCaption(text, language) {
+  const line = captionOverlay.firstElementChild;
+  captionOverlay.lang = language || '';
+  captionOverlay.hidden = !text;
+  if (!text) {
+    receivedCaption = pendingCaption = line.textContent = '';
+    return;
+  }
+  if (text !== receivedCaption) {
+    // The host bounds the transcript tail. Keep the overlap when it trims.
+    let overlap = Math.min(receivedCaption.length, text.length);
+    while (overlap && !text.startsWith(receivedCaption.slice(-overlap))) overlap--;
+    pendingCaption += text.slice(overlap);
+    receivedCaption = text;
+  }
+  if (!pendingCaption) return;
+  const words = new Intl.Segmenter(language || undefined, {granularity: 'word'});
+  for (const {segment} of words.segment(pendingCaption)) {
+    const previous = line.textContent;
+    line.textContent = previous + segment;
+    if (line.offsetHeight > captionOverlay.clientHeight + 1 && previous.trim()) {
+      if (performance.now() - captionPageStarted < 850) {
+        line.textContent = previous;
+        break;
+      }
+      line.textContent = segment.trimStart();
+      captionPageStarted = performance.now();
+    } else if (!previous.trim()) {
+      captionPageStarted = performance.now();
+    }
+    pendingCaption = pendingCaption.slice(segment.length);
+  }
 }
 
 async function refreshPosition() {
@@ -289,10 +499,16 @@ async function refreshPosition() {
       const response = await fetch('state', {cache: 'no-store'});
       if (response.ok) {
         const state = await response.json();
+        if (!presenter) showAudienceCaption(state.caption || '', state.captionLanguage);
         if (!pendingUpdates && state.version > stateVersion) {
           stateVersion = state.version;
-          if (deck) show(state.slide, state.step);
-          else synchronizedPosition = [state.slide, state.step];
+          audienceLanguage = state.language ?? 'original';
+          syncLanguageSelect();
+          if (state.positionVersion > positionVersion) {
+            positionVersion = state.positionVersion;
+            if (deck) show(state.slide, state.step);
+            else synchronizedPosition = [state.slide, state.step];
+          }
         }
       }
     }
@@ -363,16 +579,50 @@ async function toggleFullscreen() {
 previous.addEventListener('click', () => advance(-1));
 next.addEventListener('click', () => advance(1));
 present.addEventListener('click', openPresentation);
+captionControls?.addEventListener('click', async () => {
+  try {
+    const response = await fetch('state?captions=open', {method: 'POST'});
+    if (!response.ok) throw new Error();
+  } catch {
+    status.textContent = 'Could not open Live Captions in Campfire.';
+  }
+});
+languageSelect?.addEventListener('change', () => {
+  publishState('language=' + encodeURIComponent(languageSelect.value), 'Could not switch the audience language.');
+});
 document.querySelector('#browse').addEventListener('click', openOverview);
 document.body.classList.add(presenter ? 'presenter' : 'presentation');
 if (presenter) {
-  document.querySelector('nav').hidden = false;
+  document.querySelector('nav').hidden = !!toolbar;
+  if (toolbar) {
+    document.body.classList.add('native-toolbar');
+    window.addEventListener('slides-toolbar', event => {
+      switch (event.detail.action) {
+        case 'previous': advance(-1); break;
+        case 'next': advance(1); break;
+        case 'overview': openOverview(); break;
+        case 'language':
+          if (availableLanguages?.includes(event.detail.language))
+            publishState('language=' + encodeURIComponent(event.detail.language), 'Could not switch the audience language.');
+          break;
+      }
+    });
+  }
   document.querySelector('#presenter-panel').hidden = false;
   timers = startTimers();
 }
 window.addEventListener('hashchange', () => navigate(...addressSlide()));
+if (presenter) {
+  window.addEventListener('slides-source-cursor', event => {
+    const number = event.detail;
+    if (!Number.isInteger(number) || number < 1) return;
+    sourceCursorRequest = undefined;
+    if (!deck) pendingSourceSlide = number;
+    else if (number !== current) show(number);
+  });
+}
 window.addEventListener('keydown', event => {
-  if (overview.open || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+  if (overview.open || event.target === languageSelect || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
   if (event.code === 'Space' && event.target.closest?.('button, a')) return;
   switch (event.key) {
     case 'ArrowRight':
@@ -413,6 +663,12 @@ if (exportedDeck) {
   loadDeck(JSON.parse(exportedDeck.textContent));
 } else {
   show(...addressSlide());
+  window.addEventListener('slides-source-changed', event => {
+    if (presenter && Number.isInteger(event.detail) && event.detail > 0) {
+      sourceCursorRequest = { slide: event.detail };
+    }
+    void refresh();
+  });
   void refresh();
   void refreshPosition().catch(() => {});
 }

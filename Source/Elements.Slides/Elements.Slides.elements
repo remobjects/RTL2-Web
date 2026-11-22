@@ -29,6 +29,8 @@
     <Compile Include="SlideDeck.pas" />
     <Compile Include="SlideFiles.pas" />
     <Compile Include="SlideHost.pas" />
+    <Compile Include="SlideTheme.pas" />
+    <Compile Include="SlideContent.pas" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath)\RemObjects Software\Elements\RemObjects.Elements.Toffee.targets" />
 </Project>

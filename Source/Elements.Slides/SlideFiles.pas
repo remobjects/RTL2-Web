@@ -56,6 +56,8 @@ type
         "wav": exit "audio/wav";
         "mp4": exit "video/mp4";
         "webm": exit "video/webm";
+        "woff2": exit "font/woff2";
+        "woff": exit "font/woff";
       end;
     end;
 
@@ -72,16 +74,25 @@ type
       if assigned(lPath) and assigned(lType) then begin
         if assigned(aEncodeAsset) then
           exit aEncodeAsset(lPath, lType);
-        var lEncoded: NSString := lPath.Substring(length(aRoot.TrimEnd('/')) + 1);
-        exit "deck?file=" + lEncoded.stringByAddingPercentEncodingWithAllowedCharacters(NSCharacterSet.alphanumericCharacterSet);
+        exit AssetUrl(aRoot, lPath);
       end;
     end;
 
     class method Revision(aText: not nullable String): not nullable String;
     begin
-      var lBytes := Encoding.UTF8.GetBytes(aText);
+      exit RevisionBytes(Encoding.UTF8.GetBytes(aText));
+    end;
+
+    class method AssetUrl(aRoot: not nullable String; aFile: not nullable String): not nullable String;
+    begin
+      var lEncoded: NSString := aFile.Substring(length(aRoot.TrimEnd('/')) + 1);
+      exit "deck?file=" + lEncoded.stringByAddingPercentEncodingWithAllowedCharacters(NSCharacterSet.alphanumericCharacterSet);
+    end;
+
+    class method RevisionBytes(aBytes: not nullable array of Byte): not nullable String;
+    begin
       var lDigest := new Byte[32];
-      CC_SHA256(lBytes, UInt32(length(lBytes)), lDigest);
+      CC_SHA256(aBytes, UInt32(length(aBytes)), lDigest);
       var lResult := new StringBuilder;
       for each lByte in lDigest do
         lResult.Append("0123456789abcdef"[lByte shr 4]).Append("0123456789abcdef"[lByte and 15]);

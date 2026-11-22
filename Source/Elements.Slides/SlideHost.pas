@@ -21,6 +21,14 @@ type
   public
     property Path: not nullable String; readonly;
     property URL: not nullable String; readonly;
+
+    method SetAudienceCaption(aText: not nullable String; aLanguage: nullable String);
+    begin
+      locking self do begin
+        State["caption"] := aText;
+        State["captionLanguage"] := aLanguage;
+      end;
+    end;
   end;
 
   SlideHost = public class
@@ -31,6 +39,7 @@ type
     field fPort: Integer;
     field fServer: nullable HttpServer;
     field fPreviews := new Dictionary<String, SlidePreview>;
+    class field fLanguageTag := Regex.FromPattern("^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$");
 
     method EnsureStarted;
     begin
@@ -70,6 +79,32 @@ type
       aResponse.ContentBytes := File.ReadBytes(aPath);
     end;
 
+    method ReadTranslations(aPreview: not nullable SlidePreview; aPath: not nullable String;
+      aDeck: not nullable SlideDeck): not nullable Dictionary<String, SlideDeck>;
+    begin
+      result := new Dictionary<String, SlideDeck>;
+      if (aDeck.Count = 0) or (aDeck.Diagnostics.Count > 0) then
+        exit;
+      var lFolder := Path.GetParentDirectory(aPath) as not nullable;
+      var lStem := aPath.LastPathComponentWithoutExtension;
+      for each lEntry in coalesce(aDeck.TranslationLanguages, "").Split(',') do begin
+        var lLanguage := lEntry.Trim.ToLowerInvariant as not nullable String;
+        if not fLanguageTag.IsMatch(lLanguage) or (lLanguage = aDeck.Language:ToLowerInvariant) then
+          continue;
+        var lPath := SlideFiles.Resolve(aPreview.Root, lFolder, lStem + "-" + lLanguage + aPath.PathExtension);
+        if not assigned(lPath) then
+          continue;
+        try
+          var lVariant := new SlideDeck(File.ReadText(lPath) as not nullable);
+          if (lVariant.Count = aDeck.Count) and (lVariant.Diagnostics.Count = 0) then
+            result[lLanguage] := lVariant;
+        except
+          // A companion file can disappear while an editor replaces it.
+          on E: Exception do continue;
+        end;
+      end;
+    end;
+
     method DeckRequest(aRequest: not nullable HttpServerRequest; aResponse: not nullable HttpServerResponse; aPreview: not nullable SlidePreview);
     begin
       var lQuery := aRequest.QueryString;
@@ -93,8 +128,35 @@ type
         WriteText(aResponse, "Deck not found.", "text/plain; charset=utf-8", 404);
         exit;
       end;
-      var lDeck := new SlideDeck(File.ReadText(lDeckPath) as not nullable);
-      var lRendered := lDeck.Render(aPreview.Root, Path.GetParentDirectory(lDeckPath) as not nullable, assigned(lQuery) and (lQuery["presenter"] = "1"));
+      var lOriginal := new SlideDeck(File.ReadText(lDeckPath) as not nullable);
+      var lTranslations := ReadTranslations(aPreview, lDeckPath, lOriginal);
+      var lPresenter := assigned(lQuery) and (lQuery["presenter"] = "1");
+      var lLanguage := if lPresenter then "original" else if assigned(lQuery) then lQuery["language"] else nil;
+      if not assigned(lLanguage) then
+        locking aPreview do
+          lLanguage := aPreview.State["language"]:StringValue;
+      var lDeck := if assigned(lLanguage) then lTranslations[lLanguage] else nil;
+      if not assigned(lDeck) then begin
+        lDeck := lOriginal;
+        lLanguage := "original";
+      end;
+      var lRendered := lDeck.Render(aPreview.Root, Path.GetParentDirectory(lDeckPath) as not nullable, lPresenter, nil, lOriginal.StyleReference);
+      if lPresenter then lRendered["hasCaptionControls"] := assigned(OpenCaptionControls);
+      if assigned(lOriginal.TranslationLanguages) then begin
+        var lRevision := new StringBuilder;
+        lRevision.Append(lRendered["revision"].StringValue).Append(lOriginal.Revision).Append(lLanguage);
+        var lLanguages := new JsonArray;
+        for each lTag in lTranslations.Keys.OrderBy(aTag -> aTag) do begin
+          lLanguages.Add(lTag);
+          lRevision.Append(lTag).Append(lTranslations[lTag].Revision);
+        end;
+        lRendered["revision"] := SlideFiles.Revision(lRevision.ToString as not nullable);
+        lRendered["language"] := lLanguage as not nullable;
+        if lPresenter then begin
+          lRendered["languages"] := lLanguages;
+          lRendered["sourceLanguage"] := coalesce(lOriginal.Language, "") as not nullable;
+        end;
+      end;
       if assigned(lQuery) and (lQuery["revision"] = "1") then
         WriteText(aResponse, lRendered["revision"].StringValue as not nullable)
       else
@@ -110,16 +172,48 @@ type
             WriteText(aResponse, "Invalid source.", "text/plain; charset=utf-8", 403);
             exit;
           end;
-          var lSlide := Convert.TryToInt32(aRequest.QueryString["slide"]);
-          var lStep := Convert.TryToInt32(aRequest.QueryString["step"]);
-          if not assigned(lSlide) or not assigned(lStep) or (lSlide < 1) or (lStep < 0) then begin
-            WriteText(aResponse, "Invalid slide position.", "text/plain; charset=utf-8", 400);
+          var lQuery := aRequest.QueryString;
+          if not assigned(lQuery) then begin
+            WriteText(aResponse, "Missing presentation state.", "text/plain; charset=utf-8", 400);
             exit;
           end;
-          var lVersion := coalesce(aPreview.State["version"]:IntegerValue, 0);
-          aPreview.State["slide"] := lSlide as not nullable;
-          aPreview.State["step"] := lStep as not nullable;
-          aPreview.State["version"] := lVersion + 1;
+          if lQuery["captions"] = "open" then begin
+            if assigned(OpenCaptionControls) then begin
+              OpenCaptionControls(aPreview.Root, aPreview.Path);
+              WriteText(aResponse, "");
+            end
+            else WriteText(aResponse, "Caption controls are unavailable.", "text/plain; charset=utf-8", 404);
+            exit;
+          end;
+          var lLanguage := lQuery["language"];
+          var lVersion := coalesce(aPreview.State["version"]:IntegerValue, 0) + 1;
+          if assigned(lLanguage) then begin
+            if lLanguage <> "original" then begin
+              var lPath := SlideFiles.CanonicalPath(aPreview.Path);
+              if not SlideFiles.IsWithin(aPreview.Root, lPath) or not File.Exists(lPath) then begin
+                WriteText(aResponse, "Deck not found.", "text/plain; charset=utf-8", 404);
+                exit;
+              end;
+              var lOriginal := new SlideDeck(File.ReadText(lPath) as not nullable);
+              if not ReadTranslations(aPreview, lPath, lOriginal).ContainsKey(lLanguage) then begin
+                WriteText(aResponse, "Translation unavailable.", "text/plain; charset=utf-8", 400);
+                exit;
+              end;
+            end;
+            aPreview.State["language"] := lLanguage;
+          end
+          else begin
+            var lSlide := Convert.TryToInt32(lQuery["slide"]);
+            var lStep := Convert.TryToInt32(lQuery["step"]);
+            if not assigned(lSlide) or not assigned(lStep) or (lSlide < 1) or (lStep < 0) then begin
+              WriteText(aResponse, "Invalid slide position.", "text/plain; charset=utf-8", 400);
+              exit;
+            end;
+            aPreview.State["slide"] := lSlide as not nullable;
+            aPreview.State["step"] := lStep as not nullable;
+            aPreview.State["positionVersion"] := lVersion;
+          end;
+          aPreview.State["version"] := lVersion;
         end
         else if aRequest.Header.RequestType <> "GET" then begin
           WriteText(aResponse, "Method not allowed.", "text/plain; charset=utf-8", 405);
@@ -186,6 +280,7 @@ type
       fPort := aPort;
     end;
 
+    property OpenCaptionControls: nullable block(aRoot: not nullable String; aPath: not nullable String);
     property Port: Integer read coalesce(fServer:Port, 0);
 
     method ExportAudienceHtml(aRoot: not nullable String; aPath: not nullable String): not nullable String;
@@ -210,6 +305,9 @@ type
       var lData := lDeck.Render(lRoot, Path.GetParentDirectory(lPath) as not nullable, false, lEncode);
       if assigned(lData["styleError"]) then
         raise new Exception(lData["styleError"].StringValue);
+      for each lSlide in lData["slides"] as JsonArray index i do
+        if lSlide["includeError"]:BooleanValue = true then
+          raise new Exception("Could not export slide " + (i + 1).ToString + ": a code snippet is unavailable.");
 
       var lNonce := NSUUID.UUID.UUIDString as not nullable String;
       var lTemplate := File.ReadText(Path.Combine(fResources, "presenter.html")) as not nullable;
@@ -224,7 +322,7 @@ type
         lScripts := lScripts + ExportScript(Markdown.MermaidRuntimeJavaScript, lNonce);
       lScripts := lScripts + ExportScript(File.ReadText(Path.Combine(fResources, "slides.js")) as not nullable, lNonce);
 
-      const Policy = 'default-src ''none''; base-uri ''none''; style-src ''unsafe-inline''; img-src data: https: http:; media-src data: https: http:;';
+      const Policy = 'default-src ''none''; base-uri ''none''; style-src ''unsafe-inline''; img-src data: https: http:; media-src data: https: http:; font-src data:;';
       var lPolicy := '<meta http-equiv="Content-Security-Policy" content="' + Policy + ' script-src ''nonce-' + lNonce + '''">';
       result := lTemplate.Replace("<head>", "<head>" + lPolicy)
         .Replace('<link rel="stylesheet" href="https://use.typekit.net/nbz6fkz.css">', '')

@@ -9,6 +9,10 @@ type
     field fPrefix := "ESPReveal" + (NSUUID.UUID.UUIDString as String).Replace("-", "");
     field fReplacements := new Dictionary<String, String>;
     field fOpen := new Stack<tuple of (String, String, String)>;
+    class field fAside := Regex.FromPattern('^<Aside(?:\s+(v-click)(?:="''\+([1-9][0-9]?)''")?)?(?:\s+title="([^"]*)")?\s*>$');
+    class field fRunPanel := Regex.FromPattern('^<RunPanel\s+id="[a-zA-Z0-9_-]+"(?:\s+title="[^"]*")?(?:\s+fill)?\s*/>$');
+
+  public
 
     method Marker(aBody: not nullable StringBuilder; aInitialHtml: not nullable String): not nullable String;
     begin
@@ -18,7 +22,12 @@ type
       aBody.Append(#10).Append(result).Append(#10#10);
     end;
 
-  public
+    property IsOpen: Boolean read fOpen.Count > 0;
+
+    method HideMarker(aMarker: not nullable String);
+    begin
+      fReplacements[aMarker] := "";
+    end;
 
     method Append(aBody: not nullable StringBuilder; aLine: not nullable String): Boolean;
     begin
@@ -31,16 +40,33 @@ type
         "<div v-click>": begin lKind := "click"; lClose := "</div>"; end;
         "<div v-after>": begin lKind := "after"; lClose := "</div>"; end;
       end;
-      if length(lKind) > 0 then begin
+      var lOpeningHtml := if length(lKind) > 0 then '<div data-reveal="'+lKind+'">' else "";
+      var lAside := fAside.Match(aLine);
+      if assigned(lAside) then begin
+        lClose := "</Aside>";
+        lOpeningHtml := '<div class="slide-aside" role="note"';
+        if assigned(lAside.Groups[1]) then
+          lOpeningHtml := lOpeningHtml + ' data-reveal="click" data-reveal-delay="' + coalesce(lAside.Groups[2], "1") + '"';
+        lOpeningHtml := lOpeningHtml + '>';
+        var lTitle := lAside.Groups[3];
+        if length(lTitle) > 0 then
+          lOpeningHtml := lOpeningHtml + '<div class="slide-aside-title">' +
+            lTitle.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;") + '</div>';
+      end;
+      if fRunPanel.IsMatch(aLine) then begin
+        Marker(aBody, '<p class="slide-run-output">Live output unavailable.</p>');
+        exit true;
+      end;
+      if length(lClose) > 0 then begin
         var lKey := Marker(aBody, "<p>"+aLine.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;")+"</p>");
-        fOpen.Push((lKey, lKind, lClose));
+        fOpen.Push((lKey, lOpeningHtml, lClose));
         exit true;
       end;
       if fOpen.Count > 0 then begin
         var lOpening := fOpen.Peek;
         if aLine = lOpening[2] then begin
           fOpen.Pop;
-          fReplacements[lOpening[0]] := '<div data-reveal="'+lOpening[1]+'">';
+          fReplacements[lOpening[0]] := lOpening[1];
           Marker(aBody, "</div>");
           exit true;
         end;
@@ -60,6 +86,7 @@ type
   public
     property Metadata := new Dictionary<String, String>;
     property Source: not nullable String := "";
+    property StartLine: Integer;
   end;
 
   SlideDeck = public class
@@ -74,6 +101,8 @@ type
     class field fClock := Regex.FromPattern("^([0-9]+):([0-5][0-9])$");
     class field fDuration := Regex.FromPattern("^([0-9]+) *(s|m|min|h)?$");
     class field fColor := Regex.FromPattern("^#[0-9A-Fa-f]{6}$");
+    class field fInlineHtml := Regex.FromPattern('^(?:<span(?:\s+class\s*=\s*(?:"[a-z0-9_-]+(?:[ \t]+[a-z0-9_-]+)*"|''[a-z0-9_-]+(?:[ \t]+[a-z0-9_-]+)*''|[a-z0-9_-]+))?\s*>|</span\s*>|<br\s*/?>)$');
+    class field fBlockHtml := Regex.FromPattern('^<div(?:\s+class\s*=\s*(?:"[a-z0-9_-]+(?:[ \t]+[a-z0-9_-]+)*"|''[a-z0-9_-]+(?:[ \t]+[a-z0-9_-]+)*''|[a-z0-9_-]+))?\s*>$');
 
     class method ReadFrontmatter(aLines: not nullable ImmutableList<String>; aStart: Integer; aValues: not nullable Dictionary<String, String>): Integer;
     begin
@@ -195,13 +224,38 @@ type
       exit Int32(lIndex - 1);
     end;
 
-    class method RenderBody(aSource: not nullable String; aOptions: not nullable MarkdownOptions; aIncludeNotes: Boolean): not nullable JsonObject;
+    class method RenderBody(aSource: not nullable String; aOptions: not nullable MarkdownOptions; aIncludeNotes: Boolean;
+      aLayout: not nullable String; aThemeLayouts: nullable JsonObject; aContent: not nullable SlideContent): not nullable JsonObject;
     begin
       var lBody := new StringBuilder;
       var lNotes := new StringBuilder;
       var lReveals := new SlideReveals;
       var lFence := "";
       var lComment := false;
+      var lDiagnostics := new JsonArray;
+      var lSlots := SlideContent.Slots(aLayout, aThemeLayouts);
+      var lAllowed := new HashSet<String>;
+      lAllowed.Add("default");
+      if assigned(lSlots) then
+        for each lAllowedSlot in lSlots do
+          lAllowed.Add(lAllowedSlot.StringValue);
+      var lSeen := new HashSet<String>;
+      var lSlot := "default";
+      var lSlotOpen := false;
+      var lSlotMarker: nullable String;
+      var lHasSlots := assigned(lSlots);
+      var lInvalidSlot := false;
+      var lIncludeError := false;
+      if not assigned(lSlots) and not SlideContent.IsBuiltin(aLayout) then
+        lDiagnostics.Add("Unknown layout: " + aLayout + ". Showing content in reading order.");
+
+      var lOpenSlot: block := method begin
+        if not lSlotOpen then begin
+          lSlotMarker := lReveals.Marker(lBody, '<div class="slide-slot" data-slot="' + lSlot + '">');
+          lSlotOpen := true;
+          lSeen.Add(lSlot);
+        end;
+      end;
       for each lLine in aSource.Split(#10) do begin
         var lTrim := lLine.TrimStart as not nullable;
         var lWidth := if length(lLine) - length(lTrim) < 4 then FenceWidth(lTrim) else 0;
@@ -226,12 +280,49 @@ type
         else begin
           if length(lTrim) > 0 then
             lNotes := new StringBuilder;
-          if (length(lFence) > 0) or (lLine <> lTrim) or not lReveals.Append(lBody, lTrim.TrimEnd as not nullable) then
+          var lDirective := (length(lFence) = 0) and (lLine = lTrim);
+          var lTrimmed := lTrim.TrimEnd as not nullable;
+          var lNamedSlot := if lDirective then SlideContent.SlotName(lTrimmed) else nil;
+          if assigned(lNamedSlot) and not lReveals.IsOpen then begin
+            lHasSlots := true;
+            if lSlotOpen then
+              lReveals.Marker(lBody, "</div>");
+            lSlotOpen := false;
+            lSlot := lNamedSlot;
+            if not lAllowed.Contains(lSlot) or lSeen.Contains(lSlot) then begin
+              lDiagnostics.Add("Unknown or repeated slot '" + lSlot + "' for layout " + aLayout + ". Showing content in reading order.");
+              lInvalidSlot := true;
+            end;
+            continue;
+          end;
+          if assigned(lNamedSlot) then
+            lDiagnostics.Add("Close the reveal before starting slot '" + lNamedSlot + "'.");
+          if length(lTrim) > 0 then
+            lOpenSlot();
+          if lDirective and ((lTrimmed = "<<<") or lTrimmed.StartsWith("<<< ") or lTrimmed.StartsWith("<<<" + #9)) then begin
+            var lFailed: Boolean;
+            lReveals.Marker(lBody, aContent.IncludeCode(lTrimmed, lDiagnostics, out lFailed));
+            lIncludeError := lIncludeError or lFailed;
+          end
+          else if not lDirective or not lReveals.Append(lBody, lTrimmed) then
             lBody.Append(lLine).Append(#10);
         end;
       end;
+      if lSlotOpen then begin
+        if lHasSlots then
+          lReveals.Marker(lBody, "</div>")
+        else
+          lReveals.HideMarker(lSlotMarker as not nullable);
+      end;
+      var lHtml := lReveals.Restore(Markdown.ToHtml(lBody.ToString, aOptions));
+      if assigned(lSlots) and not lInvalidSlot then
+        lHtml := '<div class="slide-slot-grid">' + lHtml + '</div>';
       result := new JsonObject;
-      result["html"] := lReveals.Restore(Markdown.ToHtml(lBody.ToString, aOptions));
+      result["html"] := lHtml;
+      if aIncludeNotes and (lDiagnostics.Count > 0) then
+        result["diagnostics"] := lDiagnostics;
+      if lIncludeError then
+        result["includeError"] := true;
       if aIncludeNotes and not lComment and (length((lNotes.ToString as String).Trim) > 0) then
         result["notes"] := Markdown.ToHtml(lNotes.ToString, aOptions);
     end;
@@ -275,7 +366,7 @@ type
           lComment := not lTrim.Contains("-->")
         else if (length(lFence) = 0) and (lLine.TrimEnd = "---") then begin
           AddBlock(lBlock, lBody);
-          lBlock := new SlideBlock;
+          lBlock := new SlideBlock(StartLine := i);
           lBody := new StringBuilder;
           var lEnd := ReadFrontmatter(lLines, i+1, lBlock.Metadata);
           if lEnd >= 0 then
@@ -298,6 +389,15 @@ type
     property Revision: not nullable String read fRevision;
     property Diagnostics: not nullable JsonArray read fDiagnostics;
     property Count: Integer read fSlides.Count;
+
+    // The editor supplies a zero-based logical line; presentation numbers start at one.
+    method SlideNumberForSourceLine(aLine: Integer): Integer;
+    begin
+      for i := fSlides.Count - 1 downto 1 do
+        if aLine >= fSlides[i].StartLine then
+          exit i + 1;
+      exit if fSlides.Count > 0 then 1 else 0;
+    end;
 
     method Outline: not nullable JsonArray;
     begin
@@ -399,37 +499,106 @@ type
     end;
 
     property StyleReference: nullable String read fHeader["style"];
+    property Language: nullable String read fHeader["language"];
+    property TranslationLanguages: nullable String read fHeader["translations"];
 
+    property DubbingEnabled: Boolean read (fHeader["dubbing"]:ToLowerInvariant = "true");
+    property CaptionsEnabled: Boolean read (fHeader["captions"]:ToLowerInvariant = "true");
+    property TranslationLanguage: nullable String read fHeader["translation"];
+
+    class method SetStyleReference(aSource: not nullable String; aReference: not nullable String): not nullable String;
+    begin
+      if aReference.Contains(#10) or aReference.Contains(#13) or (length(aReference.Trim) = 0) then
+        raise new Exception("Use a single-line style path.");
+      var lFields := new Dictionary<String, String>;
+      lFields["style"] := aReference;
+      exit SetHeaderFields(aSource, lFields);
+    end;
+
+    class method SetCaptionSettings(aSource: not nullable String; aDubbing, aCaptions: Boolean; aLanguages: not nullable String): not nullable String;
+    begin
+      if aLanguages.Contains(#10) or aLanguages.Contains(#13) then
+        raise new Exception("Use a single-line translation language.");
+      var lFields := new Dictionary<String, String>;
+      lFields["captions"] := if aCaptions then "true" else "false";
+      lFields["dubbing"] := if aDubbing then "true" else "false";
+      lFields["translation"] := aLanguages;
+      exit SetHeaderFields(aSource, lFields);
+    end;
+
+  private
+    class method SetHeaderFields(aSource: not nullable String; aFields: not nullable Dictionary<String, String>): not nullable String;
+    begin
+      var lBOM := if aSource.StartsWith(#$FEFF) then #$FEFF else "";
+      var lSource := aSource.TrimStart(#$FEFF) as not nullable;
+      var lBreak := if lSource.Contains(#13#10) then #13#10 else if lSource.Contains(#10) or not lSource.Contains(#13) then #10 else #13;
+      var lLines := lSource.Split(lBreak);
+      var lHeader := new Dictionary<String, String>;
+      var lEnd := if lLines[0] = "---" then ReadFrontmatter(lLines, 1, lHeader) else -1;
+      var lText := new StringBuilder;
+      lText.Append(lBOM).Append("---");
+      for each lKey in aFields.Keys do
+        lText.Append(lBreak).Append(lKey).Append(": ").Append(aFields[lKey]);
+      if lEnd < 0 then
+        exit lText.ToString + lBreak + "---" + lBreak + lBreak + lSource;
+      for each lLine in lLines index i do begin
+        if i = 0 then
+          continue;
+        var lColon := lLine.IndexOf(":");
+        if (i < lEnd) and not lLine.StartsWith(" ") and (lColon > 0) and aFields.ContainsKey(lLine.Substring(0, lColon).Trim) then
+          continue;
+        lText.Append(lBreak).Append(lLine);
+      end;
+      exit lText.ToString as not nullable;
+    end;
+
+  public
     method Render(aRoot: not nullable String; aFolder: not nullable String; aIncludeNotes: Boolean;
-      aEncodeAsset: nullable SlideAssetEncoder := nil): not nullable JsonObject;
+      aEncodeAsset: nullable SlideAssetEncoder := nil; aInheritedStyle: nullable String := nil): not nullable JsonObject;
     begin
       var lStyle: nullable JsonObject;
+      var lThemePackage: nullable SlideTheme;
       var lStyleFolder := aFolder;
       var lStyleError: nullable String;
       var lRevision := fRevision;
-      if assigned(StyleReference) then begin
-        var lStylePath := SlideFiles.Resolve(aRoot, aFolder, StyleReference);
-        if assigned(lStylePath) and (lStylePath.PathExtension.ToLower.TrimStart('.') = "json") then begin
-          var lText := File.ReadText(lStylePath) as not nullable;
-          lRevision := SlideFiles.Revision(fRevision + lText);
-          try
+      var lReference := coalesce(StyleReference, aInheritedStyle);
+      if assigned(lReference) and (lReference <> "false") then begin
+        try
+          if lReference.EndsWith(SlideTheme.Extension, true) then begin
+            if lReference.StartsWith("/") or lReference.Contains(":") or lReference.Contains("\") or lReference.Contains(#0) then
+              raise new Exception("Use a deck-relative path to the theme package.");
+            lThemePackage := new SlideTheme(aRoot, Path.Combine(aFolder, lReference), aEncodeAsset);
+            lStyle := lThemePackage.Manifest;
+            lRevision := SlideFiles.Revision(fRevision + lThemePackage.Revision);
+          end
+          else begin
+            var lStylePath := SlideFiles.Resolve(aRoot, aFolder, lReference);
+            if not assigned(lStylePath) or not lStylePath.EndsWith(".json", true) then
+              raise new Exception("Style file is missing or outside the workspace.");
+            var lText := File.ReadText(lStylePath) as not nullable;
+            lRevision := SlideFiles.Revision(fRevision + lText);
             lStyle := ParseStyle(lText);
             lStyleFolder := Path.GetParentDirectory(lStylePath) as not nullable;
-          except
-            on E: Exception do lStyleError := E.Message;
           end;
-        end
-        else
-          lStyleError := "Style file is missing or outside the workspace.";
+        except
+          on E: Exception do begin
+            lStyleError := E.Message;
+            lRevision := SlideFiles.Revision(lRevision + lStyleError);
+          end;
+        end;
       end;
 
       var lOptions := MarkdownOptions.GitHub;
+      lOptions.AllowInlineHtml := aTag -> fInlineHtml.IsMatch(aTag.ToLowerInvariant as not nullable);
+      lOptions.AllowBlockHtml := aTag -> fBlockHtml.IsMatch(aTag.ToLowerInvariant as not nullable);
       lOptions.RewriteUrl := aUrl -> coalesce(SlideFiles.ImageUrl(aRoot, aFolder, aUrl, aEncodeAsset),
         if assigned(SlideFiles.ContentType(aUrl)) then "" else nil);
       var lSlides := new JsonArray;
+      var lContent := new SlideContent(aRoot, aFolder);
+      var lThemeLayouts := if assigned(lThemePackage) then lThemePackage.Manifest["layouts"] as nullable JsonObject else nil;
       for each lSlide in fSlides do begin
-        var lRendered := RenderBody(lSlide.Source, lOptions, aIncludeNotes);
         var lLayout := coalesce(lSlide.Metadata["layout"], "default") as not nullable;
+        var lRendered := RenderBody(lSlide.Source, lOptions, aIncludeNotes, lLayout, lThemeLayouts, lContent);
         var lTheme := coalesce(lSlide.Metadata["theme"], fHeader["theme"]);
         if not (lTheme in ["light", "dark"]) then
           lTheme := if lLayout in ["cover", "section"] then "dark" else "light";
@@ -440,13 +609,17 @@ type
           lRendered["style"] := lVariant;
 
         var lLogo := coalesce(lSlide.Metadata["logo"], fHeader["logo"]);
+        var lStyleLogo := if assigned(lVariant) then lVariant["logo"]:StringValue else nil;
         var lLogoURL := if assigned(lLogo) then SlideFiles.ImageUrl(aRoot, aFolder, lLogo, aEncodeAsset)
-          else SlideFiles.ImageUrl(aRoot, lStyleFolder, (if assigned(lVariant) then lVariant["logo"]:StringValue else nil), aEncodeAsset);
+          else if assigned(lThemePackage) then lThemePackage.Asset(lStyleLogo)
+          else SlideFiles.ImageUrl(aRoot, lStyleFolder, lStyleLogo, aEncodeAsset);
         if assigned(lLogoURL) then
           lRendered["logo"] := lLogoURL;
         var lBackground := coalesce(lSlide.Metadata["background"], fHeader["background"]);
+        var lStyleBackground := if assigned(lVariant) then lVariant["background"]:StringValue else nil;
         var lBackgroundURL := if assigned(lBackground) then SlideFiles.ImageUrl(aRoot, aFolder, lBackground, aEncodeAsset)
-          else SlideFiles.ImageUrl(aRoot, lStyleFolder, (if assigned(lVariant) then lVariant["background"]:StringValue else nil), aEncodeAsset);
+          else if assigned(lThemePackage) then lThemePackage.Asset(lStyleBackground)
+          else SlideFiles.ImageUrl(aRoot, lStyleFolder, lStyleBackground, aEncodeAsset);
         if assigned(lBackgroundURL) then
           lRendered["background"] := lBackgroundURL
         else if (lBackground = "false") or (not assigned(lBackground) and ((if assigned(lVariant) then lVariant["background"]:StringValue else nil) = "false")) then
@@ -458,9 +631,16 @@ type
         lSlides.Add(lRendered);
       end;
       result := new JsonObject;
-      result["revision"] := lRevision;
+      result["revision"] := lContent.Revision(lRevision);
       result["title"] := coalesce(fHeader["title"], "Slides") as not nullable;
       result["slides"] := lSlides;
+      if assigned(lThemePackage) then begin
+        result["themePackage"] := lReference as not nullable;
+        if assigned(lThemePackage.Css) then
+          result["themeCss"] := lThemePackage.Css as not nullable;
+      end;
+      if assigned(lStyleError) and (lReference:EndsWith(SlideTheme.Extension, true) = true) then
+        result["themePackage"] := lReference as not nullable;
       var lDuration := Duration(fHeader["duration"]);
       if assigned(lDuration) then
         result["duration"] := lDuration as not nullable;
@@ -474,12 +654,21 @@ type
         result["styleError"] := lStyleError;
     end;
 
-    class method ParseStyle(aSource: not nullable String): not nullable JsonObject;
+    class method ParseStyle(aSource: not nullable String; aThemePackage: Boolean := false): not nullable JsonObject;
     begin
       var lStyle := JsonObject.TryFromString(aSource);
       if not assigned(lStyle) or (lStyle["version"]:NodeKind <> JsonNodeKind.Integer) or (lStyle["version"].IntegerValue <> 1) then
         raise new Exception("Styles require a JSON object with version 1.");
       for each lKey in lStyle.Keys do begin
+        if aThemePackage and (lKey = "layouts") then begin
+          SlideContent.ValidateLayouts(lStyle[lKey]);
+          continue;
+        end;
+        if aThemePackage and (lKey = "stylesheet") then begin
+          if (lStyle[lKey]:NodeKind <> JsonNodeKind.String) or (length(lStyle[lKey]:StringValue) = 0) then
+            raise new Exception("Theme stylesheet must be a package-relative path.");
+          continue;
+        end;
         if lKey in ["version", "name"] then begin
           if (lKey = "name") and (lStyle[lKey]:NodeKind <> JsonNodeKind.String) then
             raise new Exception("Style name must be a string.");

@@ -14,6 +14,7 @@
   <main class="stage" aria-label="Presentation">
     <div class="frame">
       <div id="slide" class="slide"></div>
+      <div id="audience-caption" hidden><span dir="auto"></span></div>
     </div>
     <aside id="presenter-panel" hidden>
       <section aria-labelledby="upcoming-title" hidden>
@@ -24,6 +25,7 @@
         <h2>Speaker notes</h2>
         <div id="notes"></div>
       </section>
+      <ul id="slide-diagnostics" aria-label="Slide diagnostics" hidden></ul>
       <section class="timers" aria-label="Timing" hidden>
         <div class="timer" data-timer="deck" role="group" aria-labelledby="deck-timer-title">
           <h2 id="deck-timer-title">Presentation timer</h2>
@@ -52,6 +54,8 @@
     <button id="next" type="button" aria-label="Next slide" title="Next slide (→)">&#8594;</button>
     <button id="browse" type="button" title="Slide overview (O)">Overview</button>
     <button id="present" type="button" title="Open Presentation View (P)">Presentation View</button>
+    <button id="captions" type="button" hidden>Live Captions…</button>
+    <select id="language" aria-label="Audience language" title="Audience language" hidden></select>
   </nav>
 </body>
 </html>

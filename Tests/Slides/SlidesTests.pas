@@ -17,6 +17,18 @@ type
   DeckTests = public class(Test)
   public
 
+    method MapsSourceLinesUsingParsedSlideBoundaries;
+    begin
+      var lDeck := new SlideDeck(["---", "title: Example", "---", "# First", "",
+        "```text", "---", "```", "<!--", "---", "-->", "---", "layout: section", "---", "# Second"].JoinedString(#13#10) as not nullable);
+      Check.AreEqual(1, lDeck.SlideNumberForSourceLine(0));
+      Check.AreEqual(1, lDeck.SlideNumberForSourceLine(6));
+      Check.AreEqual(1, lDeck.SlideNumberForSourceLine(9));
+      Check.AreEqual(2, lDeck.SlideNumberForSourceLine(11));
+      Check.AreEqual(2, lDeck.SlideNumberForSourceLine(14));
+      Check.AreEqual(0, new SlideDeck("").SlideNumberForSourceLine(0));
+    end;
+
     method RendersNotesRevealsAndDurations;
     begin
       var lDeck := new SlideDeck("---"+#10+"title: Example"+#10+"duration: 5m"+#10+"slideDuration: 1:30"+#10+
@@ -34,6 +46,118 @@ type
       Check.AreEqual(Int64(300), lPresenter["duration"].IntegerValue);
       var lAudience := lDeck.Render("/tmp", "/tmp", false);
       Check.IsFalse(assigned(((lAudience["slides"] as JsonArray)[0] as JsonObject)["notes"]));
+    end;
+
+    method RendersInlineStylingWhileEscapingOtherHtml;
+    begin
+      var lDeck := new SlideDeck('<span class="eyebrow">01 · AI consulting</span>' + #10#10 +
+        '# AI that works<span class="headline-punctuation">.</span>' + #10#10 +
+        'First<br/>second <span class=''two classes''>text</span>' + #10#10 +
+        '<span class="eyebrow" onclick="example()">escaped</span> <script>escaped</script>' + #10#10 +
+        '`<span class="example">literal</span>`');
+      var lSlide := (lDeck.Render("/tmp", "/tmp", false)["slides"] as JsonArray)[0] as JsonObject;
+      var lHtml := lSlide["html"].StringValue;
+      Check.IsTrue(lHtml.Contains('<p><span class="eyebrow">01 · AI consulting</span></p>'));
+      Check.IsTrue(lHtml.Contains('AI that works<span class="headline-punctuation">.</span></h1>'));
+      Check.IsTrue(lHtml.Contains("First<br/>second"));
+      Check.IsTrue(lHtml.Contains('<span class=''two classes''>text</span>'));
+      Check.IsFalse(lHtml.Contains('<span class="eyebrow" onclick='));
+      Check.IsFalse(lHtml.Contains('<script>'));
+      Check.IsTrue(lHtml.Contains('<code>&lt;span'));
+    end;
+
+    method RendersClassedDivBlocksWithMarkdownContent;
+    begin
+      var lSource := '<div class="byline">Author<br>**Affiliation**</div>' + #10#10 +
+        '<div class="wrapper">' + #10 + '* A list item' + #10 + '</div>' + #10#10 +
+        '<div class="byline" onclick="example()">Escaped</div>' + #10#10 +
+        '<div><script>escaped</script></div>' + #10#10 +
+        '~~~html' + #10 + '<div class="byline">Literal</div>' + #10 + '~~~';
+      var lSlide := (new SlideDeck(lSource).Render("/tmp", "/tmp", false)["slides"] as JsonArray)[0] as JsonObject;
+      var lHtml := lSlide["html"].StringValue;
+      Check.IsTrue(lHtml.Contains('<div class="byline">Author<br><strong>Affiliation</strong></div>'));
+      Check.IsTrue(lHtml.Contains('<div class="wrapper">'));
+      Check.IsTrue(lHtml.Contains('<li>A list item</li>'));
+      Check.IsFalse(lHtml.Contains('<div class="byline" onclick='));
+      Check.IsFalse(lHtml.Contains('<script>'));
+      Check.IsTrue(lHtml.Contains('&lt;div class="byline"&gt;Literal&lt;/div&gt;'));
+    end;
+
+    method RendersNamedSlotsInSourceOrderAndPreservesFencedMarkers;
+    begin
+      var lSource := "---" + #10 + "layout: two-cols-header" + #10 + "---" + #10 + "# Header" + #10 +
+        "::right::" + #10 + "<v-click>" + #10 + "Right" + #10 + "</v-click>" + #10 +
+        "::left::" + #10 + '<v-click>' + #10 + "Left" + #10 + "</v-click>" + #10 + '~~~text' + #10 +
+        '::bottom::' + #10 + '<<< missing.pas' + #10 + '~~~' + #10 +
+        "::bottom::" + #10 + "Footer" + #10 + "<!--" + #10 + "::notes::" + #10 + "-->";
+      var lSlide := (new SlideDeck(lSource).Render("/tmp", "/tmp", true)["slides"] as JsonArray)[0] as JsonObject;
+      var lHtml := lSlide["html"].StringValue;
+      Check.IsTrue(lHtml.Contains('class="slide-slot-grid"'));
+      Check.IsTrue(lHtml.IndexOf('data-slot="right"') < lHtml.IndexOf('data-slot="left"'));
+      Check.IsTrue(lHtml.Contains('data-slot="bottom"'));
+      Check.IsTrue(lHtml.Contains('::bottom::' + #10 + '&lt;&lt;&lt; missing.pas'));
+      Check.IsTrue(lSlide["notes"].StringValue.Contains("::notes::"));
+      Check.IsFalse(assigned(lSlide["diagnostics"]));
+      var lFallback := (new SlideDeck(lSource.Replace("two-cols-header", "unknown")).Render("/tmp", "/tmp", true)["slides"] as JsonArray)[0] as JsonObject;
+      Check.IsFalse(lFallback["html"].StringValue.Contains('class="slide-slot-grid"'));
+      Check.IsTrue(assigned(lFallback["diagnostics"]));
+    end;
+
+    method RendersStaticCodeRunLayoutAndCallouts;
+    begin
+      var lSource := '---' + #10 + 'layout: code-run' + #10 + '---' + #10 + '# Demo' + #10 +
+        '::bottomleft::' + #10 + '<Aside v-click="''+2''" title="Details <here>">' + #10 +
+        '* Read **this**' + #10 + '</Aside>' + #10 + '::output::' + #10 +
+        '<RunPanel id="demo" title="demo.py" fill />';
+      var lSlide := (new SlideDeck(lSource).Render("/tmp", "/tmp", true)["slides"] as JsonArray)[0] as JsonObject;
+      var lHtml := lSlide["html"].StringValue;
+      Check.IsTrue(lHtml.Contains('data-slot="bottomleft"'));
+      Check.IsTrue(lHtml.Contains('data-reveal="click" data-reveal-delay="2"'));
+      Check.IsTrue(lHtml.Contains('Details &lt;here&gt;'));
+      Check.IsTrue(lHtml.Contains('<strong>this</strong>'));
+      Check.IsTrue(lHtml.Contains('data-slot="output"'));
+      Check.IsTrue(lHtml.Contains('Live output unavailable.'));
+      Check.IsFalse(assigned(lSlide["diagnostics"]));
+    end;
+
+    method TracksAndConfinesExternalCodeIncludes;
+    begin
+      var lRoot := SlideFiles.CanonicalPath(Path.Combine(NSTemporaryDirectory as String, NSUUID.UUID.UUIDString as String));
+      var lDeckFolder := Path.Combine(lRoot, "decks");
+      Folder.Create(lRoot, true);
+      Folder.Create(lDeckFolder, true);
+      try
+        var lPath := Path.Combine(lRoot, "Example.pas");
+        SlideFiles.CreateNew(lPath, 'writeLn("<example>");' + #10 + '---');
+        SlideFiles.CreateNew(Path.Combine(lDeckFolder, "Second file.py"), "print(123)");
+        var lPackage := Path.Combine(lRoot, "Demo.slides-theme");
+        Folder.Create(lPackage, true);
+        SlideFiles.CreateNew(Path.Combine(lPackage, "theme.json"), '{"version":1,"layouts":{"code-compare":["left","right","output"]}}');
+        var lSource := "---" + #10 + "style: ../Demo.slides-theme" + #10 + "layout: code-compare" + #10 + "---" + #10 +
+          "# Demo" + #10 + "::left::" + #10 + "<<< @/Example.pas {1|2}" + #10 +
+          "::right::" + #10 + '<<< "@/Second file.py" python {monaco} {height:''330px''}' + #10 + "::output::" + #10 + "Output";
+        var lDeck := new SlideDeck(lSource);
+        var lFirst := lDeck.Render(lRoot, lDeckFolder, true);
+        var lSlide := (lFirst["slides"] as JsonArray)[0] as JsonObject;
+        var lHtml := lSlide["html"].StringValue;
+        Check.IsTrue(lHtml.Contains('class="slide-slot-grid"'));
+        Check.IsTrue(lHtml.Contains('class="language-pascal {1|2}"'));
+        Check.IsTrue(lHtml.Contains('&lt;example&gt;'));
+        Check.IsTrue(lHtml.Contains('class="language-python">print(123)'));
+        Check.IsTrue((lSlide["diagnostics"] as JsonArray)[0].StringValue.Contains("Unsupported editor options"));
+        var lOutside := new SlideDeck("# Outside" + #10 + "<<< ../Example.pas");
+        Check.IsTrue(((lOutside.Render(lDeckFolder, lDeckFolder, true)["slides"] as JsonArray)[0] as JsonObject)["includeError"].BooleanValue);
+        SlideFiles.WriteAtomically(lPath, "updated snippet");
+        var lSecond := lDeck.Render(lRoot, lDeckFolder, false);
+        Check.IsTrue(lFirst["revision"].StringValue <> lSecond["revision"].StringValue);
+        Check.IsFalse(assigned(((lSecond["slides"] as JsonArray)[0] as JsonObject)["diagnostics"]));
+        File.Delete(lPath);
+        var lMissing := lDeck.Render(lRoot, lDeckFolder, false);
+        Check.IsTrue(lSecond["revision"].StringValue <> lMissing["revision"].StringValue);
+        Check.IsTrue(((lMissing["slides"] as JsonArray)[0] as JsonObject)["includeError"].BooleanValue);
+      finally
+        Folder.Delete(lRoot);
+      end;
     end;
 
     method ConfiguresTimersIndependently;
@@ -118,6 +242,17 @@ type
         Check.IsTrue(lPort > 0);
         Check.AreEqual(lPort, lHost.Port);
         Check.IsTrue(lFirst.URL <> lSecond.URL);
+        // Captions belong to one audience and must never advance its presentation.
+        lFirst.SetAudienceCaption("Bon dia", "pap");
+        var lState := JsonObject.FromString(Http.GetString(Url.UrlWithString(lFirst.URL + "state")));
+        Check.AreEqual("Bon dia", lState["caption"]:StringValue);
+        Check.AreEqual("pap", lState["captionLanguage"]:StringValue);
+        Check.IsFalse(assigned(lState["positionVersion"]));
+        var lOther := JsonObject.FromString(Http.GetString(Url.UrlWithString(lSecond.URL + "state")));
+        Check.IsFalse(assigned(lOther["caption"]));
+        lFirst.SetAudienceCaption("", nil);
+        var lCleared := JsonObject.FromString(Http.GetString(Url.UrlWithString(lFirst.URL + "state")));
+        Check.AreEqual("", lCleared["caption"]:StringValue);
         Check.AreEqual(2, lHost.ListPreviews(lRoot).Count);
         Check.IsTrue(lHost.CloseDeck(lRoot, lOne));
         Check.AreEqual(1, lHost.ListPreviews(lRoot).Count);
@@ -146,17 +281,86 @@ type
         SlideFiles.CreateNew(Path.Combine(lRoot, "background-light.png"), 'test light background');
         SlideFiles.CreateNew(Path.Combine(lRoot, "background-dark.png"), 'test dark background');
         SlideFiles.CreateNew(Path.Combine(lRoot, "shared art.svg"), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+        SlideFiles.CreateNew(Path.Combine(lRoot, "demo.pas"), "embedded snippet content");
         var lPath := Path.Combine(lRoot, "test.slides");
         SlideFiles.CreateNew(lPath, "---" + #10 + "logo: shared art.svg" + #10 + "---" + #10 +
-          "# Audience" + #10#10 + "![Shared art](<shared art.svg>)" + #10#10 + "<!-- Private note -->");
+          "# Audience" + #10#10 + "![Shared art](<shared art.svg>)" + #10#10 + "<<< ./demo.pas" + #10#10 + "<!-- Private note -->");
         var lHost := new SlideHost(lRoot, lRoot);
         var lHtml := lHost.ExportAudienceHtml(lRoot, lPath);
         Check.AreEqual(0, lHost.Port);
         Check.IsTrue(lHtml.Contains('id="exported-deck"'));
         Check.IsTrue(lHtml.Contains('data:image/png;base64,'));
         Check.IsTrue(lHtml.Contains('data:image/svg+xml;base64,'));
+        Check.IsTrue(lHtml.Contains("embedded snippet content"));
         Check.IsFalse(lHtml.Contains("Private note"));
         Check.IsFalse(lHtml.Contains('src="slides.js"'));
+      finally
+        Folder.Delete(lRoot);
+      end;
+    end;
+
+    method CaptionSettingsRoundTripWithoutChangingDeckLanguageOrSlides;
+    begin
+      var lSource := #$FEFF + "---" + #13#10 + "language: en" + #13#10 + "translations: pap, nl" + #13#10 +
+        "# keep comment" + #13#10 + "---" + #13#10 + "# One" + #13#10 + "translation: body text";
+      var lText := SlideDeck.SetCaptionSettings(lSource, true, true, "nl + pap");
+      var lDeck := new SlideDeck(lText);
+      Check.IsTrue(lText.Contains("translation: nl + pap" + #13#10));
+      Check.IsTrue(lText.EndsWith(lSource.Substring(6)));
+      Check.AreEqual("en", lDeck.Language);
+      Check.AreEqual("pap, nl", lDeck.TranslationLanguages);
+      Check.AreEqual("nl + pap", lDeck.TranslationLanguage);
+      Check.IsTrue(lDeck.DubbingEnabled and lDeck.CaptionsEnabled);
+      lText := SlideDeck.SetCaptionSettings(lText, false, true, "es");
+      lDeck := new SlideDeck(lText);
+      Check.IsFalse(lText.Contains("nl + pap"));
+      Check.IsFalse(lDeck.DubbingEnabled);
+      Check.IsTrue(lDeck.CaptionsEnabled);
+      Check.AreEqual("es", lDeck.TranslationLanguage);
+      Check.AreEqual("de", new SlideDeck(SlideDeck.SetCaptionSettings("# Bare deck", true, false, "de")).TranslationLanguage);
+    end;
+
+    method RendersSharedThemeAndTracksStylesheetAndArtworkChanges;
+    begin
+      var lRoot := SlideFiles.CanonicalPath(Path.Combine(NSTemporaryDirectory as String, NSUUID.UUID.UUIDString as String));
+      var lPackage := Path.Combine(lRoot, "Studio.slides-theme");
+      var lFolder := Path.Combine(lRoot, "decks");
+      Folder.Create(lPackage, true);
+      Folder.Create(lFolder, true);
+      try
+        var lArt := Path.Combine(lPackage, "logo.svg");
+        var lCss := Path.Combine(lPackage, "theme.css");
+        SlideFiles.CreateNew(lArt, '<svg xmlns="http://www.w3.org/2000/svg"/>');
+        SlideFiles.CreateNew(lCss, '/* Theme comment */ .callout { background-image: url("logo.svg"); }');
+        SlideFiles.CreateNew(Path.Combine(lPackage, "theme.json"),
+          '{"version":1,"stylesheet":"theme.css","light":{"logo":"logo.svg","background":"logo.svg"}}');
+        var lReference := "../Studio.slides-theme";
+        var lSource := "---" + #13#10 + "# preserve" + #13#10 + "title: Example" + #13#10 + "---" + #13#10 +
+          "# One" + #13#10 + "---" + #13#10 + "background: false" + #13#10 + "---" + #13#10 + "# Two";
+        var lUpdated := SlideDeck.SetStyleReference(lSource, lReference);
+        Check.IsTrue(lUpdated.Contains("# preserve" + #13#10 + "title: Example"));
+        var lDeck := new SlideDeck(lUpdated);
+        Check.AreEqual(lReference, lDeck.StyleReference);
+        var lFirst := lDeck.Render(lRoot, lFolder, true);
+        Check.IsFalse(assigned(lFirst["styleError"]));
+        Check.IsTrue(lFirst["themeCss"].StringValue.Contains('url("deck?file='));
+        Check.AreEqual("false", ((lFirst["slides"] as JsonArray)[1] as JsonObject)["background"].StringValue);
+        SlideFiles.WriteAtomically(lArt, '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>');
+        var lSecond := lDeck.Render(lRoot, lFolder, true);
+        Check.IsTrue(lFirst["revision"].StringValue <> lSecond["revision"].StringValue);
+        Check.IsTrue(lFirst["themeCss"].StringValue <> lSecond["themeCss"].StringValue);
+        SlideFiles.WriteAtomically(lCss, '.callout { color: red; }');
+        Check.IsTrue(lSecond["revision"].StringValue <> lDeck.Render(lRoot, lFolder, true)["revision"].StringValue);
+        Check.AreEqual(lReference, new SlideDeck("# Translated").Render(lRoot, lFolder, false, nil, lReference)["themePackage"].StringValue);
+        Check.IsFalse(assigned(new SlideDeck(SlideDeck.SetStyleReference("# Translated", "false"))
+          .Render(lRoot, lFolder, false, nil, lReference)["themePackage"]));
+        SlideFiles.CreateNew(Path.Combine(lRoot, "outside.svg"), "<svg/>");
+        SlideFiles.WriteAtomically(lCss, '.callout { background-image: url("../outside.svg"); }');
+        var lInvalid := lDeck.Render(lRoot, lFolder, true);
+        Check.IsTrue(assigned(lInvalid["styleError"]));
+        Check.AreEqual(lReference, lInvalid["themePackage"].StringValue);
+        SlideFiles.WriteAtomically(lCss, '@import "https://example.com/theme.css";');
+        Check.IsTrue(assigned(lDeck.Render(lRoot, lFolder, true)["styleError"]));
       finally
         Folder.Delete(lRoot);
       end;
