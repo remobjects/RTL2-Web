@@ -9,6 +9,7 @@
     <CrossPlatform>True</CrossPlatform>
     <MangleTypeNames>True</MangleTypeNames>
     <DefaultUses>RemObjects.Elements.RTL</DefaultUses>
+    <DeploymentTargetVersion>12.0</DeploymentTargetVersion>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Target)' == 'Echoes.Full'">
     <Mode>Echoes</Mode>

@@ -23,6 +23,8 @@ type
     property EnableStrikethrough: Boolean;
     property EnableTaskLists: Boolean;
     property EnableAutolinks: Boolean;
+    // Recognize unmarked HTTP and HTTPS URLs in prose.
+    property EnableBareUrls: Boolean;
     property GenerateHeadingIds: Boolean;
     property UseLegacyHeadingIds: Boolean;
     property EnableFootnotes: Boolean;
@@ -919,6 +921,33 @@ type
       result := true;
     end;
 
+    class method BareUrlEnd(aText: not nullable String; aStart: Integer): Integer;
+    begin
+      if (aStart > 0) and (aText[aStart-1].IsLetterOrNumber or (aText[aStart-1] in ['_', '/', '@'])) then
+        exit -1;
+      var i := aStart + 7;
+      if (i > aText.Length) or (aText.Substring(aStart, 4).ToLowerInvariant <> 'http') then exit -1;
+      if aText[aStart+4] in ['s', 'S'] then inc(i);
+      if (i >= aText.Length) or (aText.Substring(i-3, 3) <> '://') then exit -1;
+      var lHost := i;
+      if not (aText[i].IsLetterOrNumber or (aText[i] in ['[', '_'])) then exit -1;
+      var lParens := 0;
+      var lBrackets := 0;
+      while i < aText.Length do begin
+        var c := aText[i];
+        if c.IsWhitespace or (c in [#0..#31, #34, #39, '<', '>', '{', '}', '`', #92, #$2019, #$201D]) then break;
+        case c of
+          '(': inc(lParens);
+          ')': begin if lParens = 0 then break; dec(lParens); end;
+          '[': inc(lBrackets);
+          ']': begin if lBrackets = 0 then break; dec(lBrackets); end;
+        end;
+        inc(i);
+      end;
+      while (i > lHost) and (aText[i-1] in ['.', ',', ';', ':', '!', '?']) do dec(i);
+      result := i;
+    end;
+
     class method RewriteDestination(aUrl: not nullable String; aOptions: not nullable MarkdownOptions): not nullable String;
     begin
       var lRewrite := aOptions.RewriteUrl;
@@ -989,9 +1018,10 @@ type
     end;
 
     class method &Inline(aText: not nullable String; aOptions: not nullable MarkdownOptions;
-      aFootnotes: nullable MarkdownFootnotes): not nullable String;
+      aFootnotes: nullable MarkdownFootnotes; aInsideLink: Boolean := false): not nullable String;
     begin
       var lOutput := new StringBuilder;
+      var lRawLinkDepth := 0;
       var i := 0;
       while i < aText.Length do begin
         if (aText[i] = Char(92)) and (i + 1 < aText.Length) and
@@ -1011,6 +1041,19 @@ type
           if lEnd >= 0 then begin
             var lTag := aText.Substring(i, lEnd - i + 1);
             if aOptions.AllowRawHtml or aOptions.AllowInlineHtml(lTag) then begin
+              if aOptions.EnableBareUrls then begin
+                var lClosing := lTag.StartsWith('</');
+                var lNameStart := if lClosing then 2 else 1;
+                var lNameEnd := lNameStart;
+                while IsHtmlTagNameCharacter(lTag[lNameEnd]) do inc(lNameEnd);
+                var lName := lTag.Substring(lNameStart, lNameEnd-lNameStart).ToLowerInvariant;
+                if (lName = 'a') or (lName = 'code') or (lName = 'pre') then begin
+                  if lClosing then begin
+                    if lRawLinkDepth > 0 then dec(lRawLinkDepth);
+                  end
+                  else if not lTag.EndsWith('/>') then inc(lRawLinkDepth);
+                end;
+              end;
               lOutput.Append(lTag);
               i := lEnd + 1;
               continue;
@@ -1028,6 +1071,15 @@ type
               i := lEnd + 1;
               continue;
             end;
+          end;
+        end;
+        if aOptions.EnableBareUrls and not aInsideLink and (lRawLinkDepth = 0) and (aText[i] in ['h', 'H']) then begin
+          var lEnd := BareUrlEnd(aText, i);
+          if lEnd > i then begin
+            var lUrl := aText.Substring(i, lEnd-i);
+            lOutput.Append('<a href="' + EscapeAttribute(RewriteDestination(lUrl, aOptions)) + '">' + EscapeText(lUrl) + '</a>');
+            i := lEnd;
+            continue;
           end;
         end;
         if aText[i] = '`' then begin
@@ -1048,7 +1100,7 @@ type
         end;
         if aOptions.EnableStrikethrough and (i + 1 < aText.Length) and (aText.Substring(i, 2) = "~~") then begin
           var lEnd := aText.IndexOf("~~", i + 2);
-          if lEnd >= 0 then begin lOutput.Append("<del>"); lOutput.Append(&Inline(aText.Substring(i + 2, lEnd - i - 2), aOptions, aFootnotes)); lOutput.Append("</del>"); i := lEnd + 2; continue; end;
+          if lEnd >= 0 then begin lOutput.Append("<del>"); lOutput.Append(&Inline(aText.Substring(i + 2, lEnd - i - 2), aOptions, aFootnotes, aInsideLink or (lRawLinkDepth > 0))); lOutput.Append("</del>"); i := lEnd + 2; continue; end;
         end;
         if aText[i] in ['*', '_'] then begin
           var lAfter := DelimiterEnd(aText, i);
@@ -1057,7 +1109,7 @@ type
           if lEnd >= 0 then begin
             var lOpen := case lWidth of 1: '<em>'; 2: '<strong>'; else '<em><strong>'; end;
             var lClose := case lWidth of 1: '</em>'; 2: '</strong>'; else '</strong></em>'; end;
-            lOutput.Append(lOpen + &Inline(aText.Substring(lAfter, lEnd - lAfter), aOptions, aFootnotes) + lClose);
+            lOutput.Append(lOpen + &Inline(aText.Substring(lAfter, lEnd - lAfter), aOptions, aFootnotes, aInsideLink or (lRawLinkDepth > 0)) + lClose);
             i := lEnd + lWidth;
           end
           else begin
@@ -1093,7 +1145,7 @@ type
               lOutput.Append("<a href=""");
               lOutput.Append(EscapeAttribute(lUrl));
               lOutput.Append(""">");
-              lOutput.Append(&Inline(aText.Substring(i + 1, lBracket - i - 1), aOptions, nil));
+              lOutput.Append(&Inline(aText.Substring(i + 1, lBracket - i - 1), aOptions, nil, true));
               lOutput.Append("</a>");
               i := lEnd + 1;
               continue;
