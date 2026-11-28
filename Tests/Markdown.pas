@@ -8,6 +8,18 @@ uses
 type
   MarkdownTests = public class(Test)
   public
+    method RendersBareWebUrlsWhenEnabled;
+    begin
+      var lOptions := new MarkdownOptions(EnableBareUrls := true, AllowRawHtml := true);
+      var lSource := 'See https://claudia.gallery and (http://example.org/a_(b)?x=1&y=2).';
+      Check.IsFalse(Markdown.ToHtml(lSource).Contains('<a '));
+      var lHtml := Markdown.ToHtml(lSource, lOptions);
+      Check.IsTrue(lHtml.Contains('<a href="https://claudia.gallery">https://claudia.gallery</a> and '));
+      Check.IsTrue(lHtml.Contains('(<a href="http://example.org/a_(b)?x=1&amp;y=2">http://example.org/a_(b)?x=1&amp;y=2</a>).'));
+      lHtml := Markdown.ToHtml('`http://code` [**https://label**](/dest) <a href="/raw">https://raw</a> HTTPS://host/', lOptions);
+      Check.IsTrue(lHtml.Contains('<code>http://code</code> <a href="/dest"><strong>https://label</strong></a> <a href="/raw">https://raw</a> <a href="HTTPS://host/">HTTPS://host/</a>'));
+    end;
+
     method MatchesCodeDelimiterLengths;
     begin
       var lHtml := Markdown.ToHtml('````text' + #10 + '**literal**' + #10 + '```' + #10 +
