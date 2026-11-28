@@ -498,9 +498,26 @@ type
       exit lText.ToString as not nullable;
     end;
 
+    method HeaderValue(aKey: not nullable String): nullable String;
+    begin
+      exit fHeader[aKey];
+    end;
+
     property StyleReference: nullable String read fHeader["style"];
     property Language: nullable String read fHeader["language"];
     property TranslationLanguages: nullable String read fHeader["translations"];
+
+    class field fSplitLanguage := Regex.FromPattern("^[a-z]{2,3}(-[a-z0-9]{2,8})*$"); private;
+    property SplitLanguages: ImmutableList<String> read GetSplitLanguages;
+    method GetSplitLanguages: not nullable List<String>; private;
+    begin
+      result := new List<String>;
+      for each lEntry in coalesce(fHeader["split"], "").Split(',') do begin
+        var lCode := lEntry.Trim.ToLowerInvariant;
+        if fSplitLanguage.IsMatch(lCode) and not result.Contains(lCode) then result.Add(lCode);
+        if result.Count = 4 then break;
+      end;
+    end;
 
     property DubbingEnabled: Boolean read (fHeader["dubbing"]:ToLowerInvariant = "true");
     property CaptionsEnabled: Boolean read (fHeader["captions"]:ToLowerInvariant = "true");
@@ -512,6 +529,15 @@ type
         raise new Exception("Use a single-line style path.");
       var lFields := new Dictionary<String, String>;
       lFields["style"] := aReference;
+      exit SetHeaderFields(aSource, lFields);
+    end;
+
+    class method SetTranslationLanguage(aSource, aLanguage: not nullable String): not nullable String;
+    begin
+      if aLanguage.Contains(#10) or aLanguage.Contains(#13) then
+        raise new Exception("Use a single-line translation language.");
+      var lFields := new Dictionary<String, String>;
+      lFields["translation"] := aLanguage;
       exit SetHeaderFields(aSource, lFields);
     end;
 

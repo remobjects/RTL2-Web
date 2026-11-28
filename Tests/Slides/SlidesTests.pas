@@ -226,6 +226,16 @@ type
       end;
     end;
 
+    method SplitLanguageOrderIsIndependentOfCaptionSetup;
+    begin
+      var lSource := "---" + #10 + "language: en" + #10 + "translations: pap, nl" + #10 +
+        "split: en, de, nl, pap" + #10 + "translation: es" + #10 + "---" + #10 + "# Slide";
+      var lDeck := new SlideDeck(SlideDeck.SetCaptionSettings(lSource, true, false, "de + pap"));
+      Check.AreEqual("en,de,nl,pap", lDeck.SplitLanguages.JoinedString(","));
+      Check.AreEqual("de + pap", lDeck.TranslationLanguage);
+      Check.AreEqual("pap, nl", lDeck.TranslationLanguages);
+    end;
+
     method HostsIndependentPreviewsAndRestarts;
     begin
       var lRoot := SlideFiles.CanonicalPath(Path.Combine(NSTemporaryDirectory as String, NSUUID.UUID.UUIDString as String));
@@ -234,17 +244,32 @@ type
       try
         var lOne := Path.Combine(lRoot, "one.slides");
         var lTwo := Path.Combine(lRoot, "two.slides");
-        SlideFiles.CreateNew(lOne, "# One");
+        SlideFiles.CreateNew(lOne, "---" + #10 + "language: en" + #10 + "split: en, de, es, nl" + #10 + "---" + #10 + "# One");
+        SlideFiles.CreateNew(Path.Combine(lRoot, "one-de.slides"), "---" + #10 + "language: fr" + #10 + "---" + #10 + "# Un");
+        SlideFiles.CreateNew(Path.Combine(lRoot, "one-nl.slides"), "# Een");
         SlideFiles.CreateNew(lTwo, "# Two");
         var lFirst := lHost.OpenDeck(lRoot, lOne);
+        var lGerman := JsonObject.FromString(Http.GetString(Url.UrlWithString(lFirst.URL + "deck?pane=1&language=de")));
+        Check.AreEqual("de", lGerman["language"]:StringValue);
+        Check.AreEqual("fr", lGerman["captionLanguage"]:StringValue);
+        Check.AreEqual("en,fr", lHost.SplitCaptionLanguages(lFirst, new SlideDeck(File.ReadText(lOne))).JoinedString(","));
+        var lDutch := JsonObject.FromString(Http.GetString(Url.UrlWithString(lFirst.URL + "deck?pane=1&language=nl")));
+        Check.IsFalse(length(lDutch["captionLanguage"]:StringValue) > 0);
+        var lSpanish := JsonObject.FromString(Http.GetString(Url.UrlWithString(lFirst.URL + "deck?pane=1&language=es")));
+        Check.AreEqual("original", lSpanish["language"]:StringValue);
+        Check.IsFalse(length(lSpanish["captionLanguage"]:StringValue) > 0);
         var lPort := lHost.Port;
         var lSecond := lHost.OpenDeck(lRoot, lTwo);
         Check.IsTrue(lPort > 0);
         Check.AreEqual(lPort, lHost.Port);
         Check.IsTrue(lFirst.URL <> lSecond.URL);
         // Captions belong to one audience and must never advance its presentation.
+        lFirst.SetSplitLanguages(new List<String>("en", "de"));
+        lFirst.SetSplitCaption("Guten Morgen", "de");
         lFirst.SetAudienceCaption("Bon dia", "pap");
         var lState := JsonObject.FromString(Http.GetString(Url.UrlWithString(lFirst.URL + "state")));
+        Check.AreEqual("Guten Morgen", lState["splitCaptions"]["de"]:StringValue);
+        Check.AreEqual(2, lState["split"].Count);
         Check.AreEqual("Bon dia", lState["caption"]:StringValue);
         Check.AreEqual("pap", lState["captionLanguage"]:StringValue);
         Check.IsFalse(assigned(lState["positionVersion"]));

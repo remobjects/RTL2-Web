@@ -22,6 +22,38 @@ type
     property Path: not nullable String; readonly;
     property URL: not nullable String; readonly;
 
+    method SetRecordingCountdown(aID: nullable String; aSeconds: Integer);
+    begin
+      locking self do begin
+        State["countdownID"] := aID;
+        State["countdown"] := aSeconds;
+      end;
+    end;
+
+    method CountdownShown(aID: not nullable String): Boolean;
+    begin
+      locking self do result := State["countdownShown"]:StringValue = aID;
+    end;
+
+    method SetSplitLanguages(aLanguages: nullable ImmutableList<String>);
+    begin
+      var lArray := new JsonArray;
+      if assigned(aLanguages) then
+        for each lCode in aLanguages do lArray.Add(lCode);
+      locking self do begin
+        State["split"] := lArray;
+        State["splitCaptions"] := new JsonObject;
+      end;
+    end;
+
+    method SetSplitCaption(aText, aLanguage: not nullable String);
+    begin
+      locking self do begin
+        if not assigned(State["splitCaptions"]) then State["splitCaptions"] := new JsonObject;
+        State["splitCaptions"][aLanguage] := aText;
+      end;
+    end;
+
     method SetAudienceCaption(aText: not nullable String; aLanguage: nullable String);
     begin
       locking self do begin
@@ -80,16 +112,19 @@ type
     end;
 
     method ReadTranslations(aPreview: not nullable SlidePreview; aPath: not nullable String;
-      aDeck: not nullable SlideDeck): not nullable Dictionary<String, SlideDeck>;
+      aDeck: not nullable SlideDeck; aIncludeSplit: Boolean := false): not nullable Dictionary<String, SlideDeck>;
     begin
       result := new Dictionary<String, SlideDeck>;
       if (aDeck.Count = 0) or (aDeck.Diagnostics.Count > 0) then
         exit;
       var lFolder := Path.GetParentDirectory(aPath) as not nullable;
       var lStem := aPath.LastPathComponentWithoutExtension;
-      for each lEntry in coalesce(aDeck.TranslationLanguages, "").Split(',') do begin
+      var lEntries := new List<String>(coalesce(aDeck.TranslationLanguages, "").Split(','));
+      if aIncludeSplit then
+        for each lCode in aDeck.SplitLanguages do lEntries.Add(lCode);
+      for each lEntry in lEntries do begin
         var lLanguage := lEntry.Trim.ToLowerInvariant as not nullable String;
-        if not fLanguageTag.IsMatch(lLanguage) or (lLanguage = aDeck.Language:ToLowerInvariant) then
+        if result.ContainsKey(lLanguage) or not fLanguageTag.IsMatch(lLanguage) or (lLanguage = aDeck.Language:ToLowerInvariant) then
           continue;
         var lPath := SlideFiles.Resolve(aPreview.Root, lFolder, lStem + "-" + lLanguage + aPath.PathExtension);
         if not assigned(lPath) then
@@ -103,6 +138,14 @@ type
           on E: Exception do continue;
         end;
       end;
+    end;
+
+    class method PaneCaptionLanguage(aCode: not nullable String; aOriginal: not nullable SlideDeck;
+      aTranslations: not nullable Dictionary<String, SlideDeck>): nullable String;
+    begin
+      var lDeck := if aOriginal.Language:Trim:ToLowerInvariant = aCode then aOriginal else aTranslations[aCode];
+      var lLanguage := lDeck:Language:Trim:ToLowerInvariant;
+      if assigned(lLanguage) and fLanguageTag.IsMatch(lLanguage) then exit lLanguage;
     end;
 
     method DeckRequest(aRequest: not nullable HttpServerRequest; aResponse: not nullable HttpServerResponse; aPreview: not nullable SlidePreview);
@@ -129,7 +172,8 @@ type
         exit;
       end;
       var lOriginal := new SlideDeck(File.ReadText(lDeckPath) as not nullable);
-      var lTranslations := ReadTranslations(aPreview, lDeckPath, lOriginal);
+      var lPane := assigned(lQuery) and (lQuery["pane"] = "1");
+      var lTranslations := ReadTranslations(aPreview, lDeckPath, lOriginal, lPane);
       var lPresenter := assigned(lQuery) and (lQuery["presenter"] = "1");
       var lLanguage := if lPresenter then "original" else if assigned(lQuery) then lQuery["language"] else nil;
       if not assigned(lLanguage) then
@@ -141,8 +185,10 @@ type
         lLanguage := "original";
       end;
       var lRendered := lDeck.Render(aPreview.Root, Path.GetParentDirectory(lDeckPath) as not nullable, lPresenter, nil, lOriginal.StyleReference);
+      if lPane and assigned(lQuery["language"]) then
+        lRendered["captionLanguage"] := PaneCaptionLanguage(lQuery["language"], lOriginal, lTranslations);
       if lPresenter then lRendered["hasCaptionControls"] := assigned(OpenCaptionControls);
-      if assigned(lOriginal.TranslationLanguages) then begin
+      if assigned(lOriginal.TranslationLanguages) or lPane then begin
         var lRevision := new StringBuilder;
         lRevision.Append(lRendered["revision"].StringValue).Append(lOriginal.Revision).Append(lLanguage);
         var lLanguages := new JsonArray;
@@ -175,6 +221,12 @@ type
           var lQuery := aRequest.QueryString;
           if not assigned(lQuery) then begin
             WriteText(aResponse, "Missing presentation state.", "text/plain; charset=utf-8", 400);
+            exit;
+          end;
+          if assigned(lQuery["countdownShown"]) then begin
+            if lQuery["countdownShown"] = aPreview.State["countdownID"]:StringValue then
+              aPreview.State["countdownShown"] := lQuery["countdownShown"];
+            WriteText(aResponse, "");
             exit;
           end;
           if lQuery["captions"] = "open" then begin
@@ -285,6 +337,11 @@ type
 
     method ExportAudienceHtml(aRoot: not nullable String; aPath: not nullable String): not nullable String;
     begin
+      exit ExportAudienceHtml(aRoot, aPath, nil);
+    end;
+
+    method ExportAudienceHtml(aRoot: not nullable String; aPath: not nullable String; aFallbackStyle: nullable String): not nullable String;
+    begin
       var lRoot := SlideFiles.CanonicalPath(aRoot);
       var lPath := SlideFiles.CanonicalPath(aPath);
       if not SlideFiles.IsWithin(lRoot, lPath) or not File.Exists(lPath) then
@@ -302,7 +359,7 @@ type
         end;
         exit lUrl as not nullable;
       end;
-      var lData := lDeck.Render(lRoot, Path.GetParentDirectory(lPath) as not nullable, false, lEncode);
+      var lData := lDeck.Render(lRoot, Path.GetParentDirectory(lPath) as not nullable, false, lEncode, aFallbackStyle);
       if assigned(lData["styleError"]) then
         raise new Exception(lData["styleError"].StringValue);
       for each lSlide in lData["slides"] as JsonArray index i do
@@ -341,6 +398,18 @@ type
       result := '<script nonce="' + aNonce + '">(()=>{const s=document.createElement("script");s.nonce=document.currentScript.nonce;'
         + 's.textContent=new TextDecoder().decode(Uint8Array.from(atob("' + lData
         + '"),c=>c.charCodeAt(0)));document.head.append(s);})();</script>';
+    end;
+
+    method SplitCaptionLanguages(aPreview: not nullable SlidePreview; aDeck: not nullable SlideDeck): not nullable List<String>;
+    begin
+      result := new List<String>;
+      var lPath := SlideFiles.CanonicalPath(aPreview.Path);
+      if not SlideFiles.IsWithin(aPreview.Root, lPath) then exit;
+      var lTranslations := ReadTranslations(aPreview, lPath, aDeck, true);
+      for each lCode in aDeck.SplitLanguages do begin
+        var lLanguage := PaneCaptionLanguage(lCode, aDeck, lTranslations);
+        if assigned(lLanguage) and not result.Contains(lLanguage) then result.Add(lLanguage);
+      end;
     end;
 
     method OpenDeck(aRoot: not nullable String; aPath: not nullable String): not nullable SlidePreview;

@@ -9,13 +9,32 @@ const languageSelect = document.querySelector('#language');
 const overview = document.querySelector('#overview');
 const exportedDeck = document.querySelector('#exported-deck');
 const presenter = !exportedDeck && new URLSearchParams(location.search).get('presentation') !== '1';
-const deckQuery = presenter ? '?presenter=1' : '';
+const paneLanguage = !presenter && !exportedDeck && new URLSearchParams(location.search).get('pane');
+const deckQuery = presenter ? '?presenter=1' : paneLanguage ? '?pane=1&language=' + encodeURIComponent(paneLanguage) : '';
+let splitKey = '';
+function updateSplit(languages) {
+  const key = languages.join(',');
+  if (key === splitKey) return;
+  splitKey = key;
+  document.querySelector('#split-presentation')?.remove();
+  if (!languages.length) return;
+  const grid = document.createElement('section');
+  grid.id = 'split-presentation';
+  grid.ariaLabel = 'Split presentation';
+  for (const language of languages) {
+    const frame = document.createElement('iframe');
+    frame.title = languageLabel(language);
+    frame.src = '?presentation=1&pane=' + encodeURIComponent(language) + location.hash;
+    grid.append(frame);
+  }
+  document.body.append(grid);
+}
 const toolbar = presenter && window.webkit?.messageHandlers?.slidesToolbar;
 let lastToolbarState;
 function updateNativeToolbar() {
   if (!toolbar) return;
   const state = JSON.stringify({
-    position: position.value, previous: !previous.disabled, next: !next.disabled,
+    slide: current, step, position: position.value, previous: !previous.disabled, next: !next.disabled,
     nextTitle: next.title, language: languageSelect.value,
     languages: languageSelect.hidden ? [] : Array.from(languageSelect.options, option => ({
       code: option.value, title: option.textContent
@@ -197,8 +216,8 @@ function renderSlide(container, page) {
     }
   }
 
-  if (page) void drawDiagrams(container);
-  return { lastStep, apply: value => updates.forEach(update => update(value)) };
+  const ready = page ? drawDiagrams(container) : Promise.resolve();
+  return { ready, lastStep, apply: value => updates.forEach(update => update(value)) };
 }
 
 function updatePreview() {
@@ -307,7 +326,7 @@ async function refresh() {
   refreshingDeck = true;
   const cursorRequest = sourceCursorRequest;
   try {
-    const revision = deck ? await (await request(presenter ? '?presenter=1&revision=1' : '?revision=1')).text() : null;
+    const revision = deck ? await (await request(deckQuery + (deckQuery ? '&' : '?') + 'revision=1')).text() : null;
     const value = !deck || revision !== observedDeckRevision ? await (await request(deckQuery)).json() : undefined;
     const cursorSlide = cursorRequest === sourceCursorRequest ? cursorRequest?.slide : undefined;
     if (value) {
@@ -493,13 +512,49 @@ function showAudienceCaption(text, language) {
   }
 }
 
+let captionPushVersion = 0;
+window.addEventListener('slides-caption', ({detail}) => {
+  if (presenter) return;
+  captionPushVersion++;
+  showAudienceCaption(detail.text, detail.language);
+});
+
+let acknowledgedCountdown;
+async function updateRecordingCountdown(state) {
+  let badge = document.querySelector('#recording-countdown');
+  if (!state.countdown || !deck) {
+    badge?.remove();
+    return;
+  }
+  if (!badge) {
+    badge = document.createElement('output');
+    badge.id = 'recording-countdown';
+    badge.ariaLabel = 'Recording countdown';
+    document.body.append(badge);
+  }
+  const number = String(state.countdown);
+  if (badge.textContent !== number) badge.textContent = number;
+  if (state.countdown === 3 && state.countdownID !== acknowledgedCountdown && badge.getBoundingClientRect().width > 0) {
+    const response = await fetch('state?countdownShown=' + encodeURIComponent(state.countdownID), {method: 'POST'});
+    if (response.ok) acknowledgedCountdown = state.countdownID;
+  }
+}
+
 async function refreshPosition() {
   try {
     if (!pendingUpdates) {
+      const captionVersion = captionPushVersion;
       const response = await fetch('state', {cache: 'no-store'});
       if (response.ok) {
         const state = await response.json();
-        if (!presenter) showAudienceCaption(state.caption || '', state.captionLanguage);
+        if (!presenter && !paneLanguage) {
+          updateSplit(state.split || []);
+          await updateRecordingCountdown(state);
+        }
+        if (!presenter && captionVersion === captionPushVersion) {
+          if (paneLanguage) showAudienceCaption(state.splitCaptions?.[deck?.captionLanguage] || '', deck?.captionLanguage);
+          else showAudienceCaption(state.caption || '', state.captionLanguage);
+        }
         if (!pendingUpdates && state.version > stateVersion) {
           stateVersion = state.version;
           audienceLanguage = state.language ?? 'original';
@@ -661,6 +716,13 @@ window.addEventListener('keydown', event => {
 });
 if (exportedDeck) {
   loadDeck(JSON.parse(exportedDeck.textContent));
+  window.campfireRecordingFrame = async (number, reveal) => {
+    show(number, reveal);
+    await renderStep.ready;
+    await document.fonts.ready;
+    await Promise.all(Array.from(slide.querySelectorAll('img'), img => img.decode().catch(() => {})));
+    return true;
+  };
 } else {
   show(...addressSlide());
   window.addEventListener('slides-source-changed', event => {

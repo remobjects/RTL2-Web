@@ -6,6 +6,15 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; }
+#split-presentation {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr));
+  background: black;
+}
+#split-presentation iframe { width: 50vw; height: 50dvh; min-height: 0; border: 0; }
 .stage {
   height: 100dvh;
   display: grid;
@@ -268,3 +277,22 @@ nav[hidden] { display: none; }
 
 .native-toolbar .stage { padding-bottom: 1rem; }
 .native-toolbar .stage > .frame { width: min(100%, calc((100dvh - 2rem) * 16 / 9)); }
+
+#recording-countdown {
+  position: fixed;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  z-index: 30;
+  width: 28vmin;
+  aspect-ratio: 1;
+  box-sizing: border-box;
+  border: 0.75vmin solid white;
+  border-radius: 50%;
+  background: rgb(12 12 14 / 82%);
+  color: white;
+  display: grid;
+  place-items: center;
+  font: 600 16vmin/1 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
