@@ -126,12 +126,12 @@ type
         var lLanguage := lEntry.Trim.ToLowerInvariant as not nullable String;
         if result.ContainsKey(lLanguage) or not fLanguageTag.IsMatch(lLanguage) or (lLanguage = aDeck.Language:ToLowerInvariant) then
           continue;
-        var lPath := SlideFiles.Resolve(aPreview.Root, lFolder, lStem + "-" + lLanguage + aPath.PathExtension);
-        if not assigned(lPath) then
+        var lPath := SlideFiles.CanonicalPath(Path.Combine(lFolder, lStem + "-" + lLanguage + aPath.PathExtension));
+        if not SlideFiles.IsWithin(aPreview.Root, lPath) or not SlideFiles.DeckExists(lPath) then
           continue;
         try
-          var lVariant := new SlideDeck(File.ReadText(lPath) as not nullable);
-          if (lVariant.Count = aDeck.Count) and (lVariant.Diagnostics.Count = 0) then
+          var lVariant := new SlideDeck(File.ReadText(SlideFiles.DeckSource(lPath)) as not nullable);
+          if lVariant.HasSamePresentationOrder(aDeck) and (lVariant.Diagnostics.Count = 0) then
             result[lLanguage] := lVariant;
         except
           // A companion file can disappear while an editor replaces it.
@@ -167,11 +167,11 @@ type
         exit;
       end;
       var lDeckPath := SlideFiles.CanonicalPath(aPreview.Path);
-      if not SlideFiles.IsWithin(aPreview.Root, lDeckPath) or not File.Exists(lDeckPath) then begin
+      if not SlideFiles.IsWithin(aPreview.Root, lDeckPath) or not SlideFiles.DeckExists(lDeckPath) then begin
         WriteText(aResponse, "Deck not found.", "text/plain; charset=utf-8", 404);
         exit;
       end;
-      var lOriginal := new SlideDeck(File.ReadText(lDeckPath) as not nullable);
+      var lOriginal := new SlideDeck(File.ReadText(SlideFiles.DeckSource(lDeckPath)) as not nullable);
       var lPane := assigned(lQuery) and (lQuery["pane"] = "1");
       var lTranslations := ReadTranslations(aPreview, lDeckPath, lOriginal, lPane);
       var lPresenter := assigned(lQuery) and (lQuery["presenter"] = "1");
@@ -184,7 +184,9 @@ type
         lDeck := lOriginal;
         lLanguage := "original";
       end;
-      var lRendered := lDeck.Render(aPreview.Root, Path.GetParentDirectory(lDeckPath) as not nullable, lPresenter, nil, lOriginal.StyleReference);
+      var lVariantPath := if lDeck = lOriginal then lDeckPath else Path.ChangeExtension(lDeckPath, nil) + "-" + lLanguage + lDeckPath.PathExtension;
+      var lRendered := lDeck.Render(aPreview.Root, SlideFiles.DeckFolder(lVariantPath), lPresenter, nil,
+        lOriginal.StyleReference, SlideFiles.DeckFolder(lDeckPath));
       if lPane and assigned(lQuery["language"]) then
         lRendered["captionLanguage"] := PaneCaptionLanguage(lQuery["language"], lOriginal, lTranslations);
       if lPresenter then lRendered["hasCaptionControls"] := assigned(OpenCaptionControls);
@@ -242,17 +244,28 @@ type
           if assigned(lLanguage) then begin
             if lLanguage <> "original" then begin
               var lPath := SlideFiles.CanonicalPath(aPreview.Path);
-              if not SlideFiles.IsWithin(aPreview.Root, lPath) or not File.Exists(lPath) then begin
+              if not SlideFiles.IsWithin(aPreview.Root, lPath) or not SlideFiles.DeckExists(lPath) then begin
                 WriteText(aResponse, "Deck not found.", "text/plain; charset=utf-8", 404);
                 exit;
               end;
-              var lOriginal := new SlideDeck(File.ReadText(lPath) as not nullable);
+              var lOriginal := new SlideDeck(File.ReadText(SlideFiles.DeckSource(lPath)) as not nullable);
               if not ReadTranslations(aPreview, lPath, lOriginal).ContainsKey(lLanguage) then begin
                 WriteText(aResponse, "Translation unavailable.", "text/plain; charset=utf-8", 400);
                 exit;
               end;
             end;
             aPreview.State["language"] := lLanguage;
+          end
+          else if assigned(lQuery["chartMode"]) then begin
+            var lSlide := Convert.TryToInt32(lQuery["slide"]);
+            var lMode := Convert.TryToInt32(lQuery["chartMode"]);
+            if not assigned(lSlide) or (lSlide < 1) or not assigned(lMode) or (lMode < 0) or (lMode > 3) then begin
+              WriteText(aResponse, "Invalid chart mode.", "text/plain; charset=utf-8", 400);
+              exit;
+            end;
+            if not assigned(aPreview.State["chartModes"]) then
+              aPreview.State["chartModes"] := new JsonObject;
+            (aPreview.State["chartModes"] as JsonObject)[lSlide.ToString] := lMode as not nullable;
           end
           else begin
             var lSlide := Convert.TryToInt32(lQuery["slide"]);
@@ -342,12 +355,24 @@ type
 
     method ExportAudienceHtml(aRoot: not nullable String; aPath: not nullable String; aFallbackStyle: nullable String): not nullable String;
     begin
+      exit ExportAudienceHtml(aRoot, aPath, aFallbackStyle, nil);
+    end;
+
+    method ExportAudienceHtml(aRoot, aPath: not nullable String; aFallbackStyle: nullable String;
+      aSnapshotAsset: nullable SlideAssetEncoder): not nullable String;
+    begin
+      exit ExportAudienceHtml(aRoot, aPath, aFallbackStyle, aSnapshotAsset, SlideFiles.DeckFolder(aPath));
+    end;
+
+    method ExportAudienceHtml(aRoot, aPath: not nullable String; aFallbackStyle: nullable String;
+      aSnapshotAsset: nullable SlideAssetEncoder; aFallbackFolder: not nullable String): not nullable String;
+    begin
       var lRoot := SlideFiles.CanonicalPath(aRoot);
       var lPath := SlideFiles.CanonicalPath(aPath);
-      if not SlideFiles.IsWithin(lRoot, lPath) or not File.Exists(lPath) then
+      if not SlideFiles.IsWithin(lRoot, lPath) or not SlideFiles.DeckExists(lPath) then
         raise new Exception("Deck is missing or outside the workspace.");
 
-      var lDeck := new SlideDeck(File.ReadText(lPath) as not nullable);
+      var lDeck := new SlideDeck(File.ReadText(SlideFiles.DeckSource(lPath)) as not nullable);
       if (lDeck.Count = 0) or (lDeck.Diagnostics.Count > 0) then
         raise new Exception("The deck must contain at least one slide and have balanced code fences and comments.");
       var lAssets := new Dictionary<String, String>;
@@ -359,9 +384,13 @@ type
         end;
         exit lUrl as not nullable;
       end;
-      var lData := lDeck.Render(lRoot, Path.GetParentDirectory(lPath) as not nullable, false, lEncode, aFallbackStyle);
+      if assigned(aSnapshotAsset) then
+        lEncode := aSnapshotAsset;
+      var lData := lDeck.Render(lRoot, SlideFiles.DeckFolder(lPath), false, lEncode, aFallbackStyle, aFallbackFolder);
       if assigned(lData["styleError"]) then
         raise new Exception(lData["styleError"].StringValue);
+      if (lData["slides"] as JsonArray).Count = 0 then
+        raise new Exception("The deck has no visible slides to export.");
       for each lSlide in lData["slides"] as JsonArray index i do
         if lSlide["includeError"]:BooleanValue = true then
           raise new Exception("Could not export slide " + (i + 1).ToString + ": a code snippet is unavailable.");
@@ -379,8 +408,10 @@ type
         lScripts := lScripts + ExportScript(Markdown.MermaidRuntimeJavaScript, lNonce);
       lScripts := lScripts + ExportScript(File.ReadText(Path.Combine(fResources, "slides.js")) as not nullable, lNonce);
 
-      const Policy = 'default-src ''none''; base-uri ''none''; style-src ''unsafe-inline''; img-src data: https: http:; media-src data: https: http:; font-src data:;';
-      var lPolicy := '<meta http-equiv="Content-Security-Policy" content="' + Policy + ' script-src ''nonce-' + lNonce + '''">';
+      var lPolicySources := 'default-src ''none''; base-uri ''none''; style-src ''unsafe-inline''; img-src data: https: http:; media-src data: https: http:; font-src data:;';
+      if assigned(aSnapshotAsset) then
+        lPolicySources := lPolicySources.Replace("data:", "data: file:");
+      var lPolicy := '<meta http-equiv="Content-Security-Policy" content="' + lPolicySources + ' script-src ''nonce-' + lNonce + '''">';
       result := lTemplate.Replace("<head>", "<head>" + lPolicy)
         .Replace('<link rel="stylesheet" href="https://use.typekit.net/nbz6fkz.css">', '')
         .Replace('<link rel="stylesheet" href="highlight-vs.css">', '<style>' +
@@ -416,7 +447,7 @@ type
     begin
       var lRoot := SlideFiles.CanonicalPath(aRoot);
       var lPath := SlideFiles.CanonicalPath(aPath);
-      if not SlideFiles.IsWithin(lRoot, lPath) or not File.Exists(lPath) then
+      if not SlideFiles.IsWithin(lRoot, lPath) or not SlideFiles.DeckExists(lPath) then
         raise new Exception("Deck is missing or outside the workspace.");
       locking self do begin
         for each lEntry in fPreviews do begin

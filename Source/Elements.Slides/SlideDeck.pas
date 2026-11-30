@@ -9,6 +9,12 @@ type
     field fPrefix := "ESPReveal" + (NSUUID.UUID.UUIDString as String).Replace("-", "");
     field fReplacements := new Dictionary<String, String>;
     field fOpen := new Stack<tuple of (String, String, String)>;
+    field fInQuote: Boolean;
+    class field fSwitchCase := Regex.FromPattern('^<template #([0-9]{1,3})(?:-([0-9]{1,3}))?>$');
+    class field fClickAt := Regex.FromPattern('^<v-click at="([0-9]{1,3})">$');
+    class field fQuote := Regex.FromPattern('^<PullQuote((?: (?:inline|nomark))*)(?: style="[^"]*")?>$');
+    class field fQuoteSlot := Regex.FromPattern('^<template #(source|note|after)>(.*)$');
+    class field fQuoteRange := Regex.FromPattern('^<div v-click="\[([0-9]{1,3}),\s*([0-9]{1,3})\]">$');
     class field fAside := Regex.FromPattern('^<Aside(?:\s+(v-click)(?:="''\+([1-9][0-9]?)''")?)?(?:\s+title="([^"]*)")?\s*>$');
     class field fRunPanel := Regex.FromPattern('^<RunPanel\s+id="[a-zA-Z0-9_-]+"(?:\s+title="[^"]*")?(?:\s+fill)?\s*/>$');
 
@@ -21,6 +27,8 @@ type
       // Keep the marker in its own paragraph so Markdown can parse the wrapped blocks normally.
       aBody.Append(#10).Append(result).Append(#10#10);
     end;
+
+    property InSwitchCase: Boolean read (fOpen.Count > 0) and (fOpen.Peek[2] = "</template>");
 
     property IsOpen: Boolean read fOpen.Count > 0;
 
@@ -40,7 +48,63 @@ type
         "<div v-click>": begin lKind := "click"; lClose := "</div>"; end;
         "<div v-after>": begin lKind := "after"; lClose := "</div>"; end;
       end;
+      var lQuote := fQuote.Match(aLine);
+      if assigned(lQuote) then begin
+        fInQuote := true;
+        Marker(aBody, '<div class="pull-quote' + lQuote.Groups[1] + '">');
+        exit true;
+      end;
+      if fInQuote then begin
+        if aLine = "</PullQuote>" then begin
+          fInQuote := false;
+          Marker(aBody, "</div>");
+          exit true;
+        end;
+        var lSlot := fQuoteSlot.Match(aLine);
+        if assigned(lSlot) then begin
+          Marker(aBody, '<div class="quote-' + lSlot.Groups[1] + '">');
+          var lTail := lSlot.Groups[2] as not nullable;
+          if lTail.EndsWith("</template>") then begin
+            aBody.Append(lTail.Substring(0, lTail.Length - 11)).Append(#10);
+            Marker(aBody, "</div>");
+          end
+          else
+            aBody.Append(lTail).Append(#10);
+          exit true;
+        end;
+        if aLine = "</template>" then begin
+          Marker(aBody, "</div>");
+          exit true;
+        end;
+      end;
       var lOpeningHtml := if length(lKind) > 0 then '<div data-reveal="'+lKind+'">' else "";
+      if aLine = "<v-switch>" then begin
+        lClose := "</v-switch>";
+        lOpeningHtml := '<div class="slide-switch">';
+      end
+      else if (fOpen.Count > 0) and (fOpen.Peek[2] = "</v-switch>") then begin
+        var lCase := fSwitchCase.Match(aLine);
+        if assigned(lCase) then begin
+          var lStart := Convert.ToInt32(lCase.Groups[1]);
+          var lEnd := if assigned(lCase.Groups[2]) then Convert.ToInt32(lCase.Groups[2]) else lStart + 1;
+          if lEnd > lStart then begin
+            lClose := "</template>";
+            lOpeningHtml := '<div data-switch-start="' + lStart.ToString + '" data-switch-end="' + lEnd.ToString + '">';
+          end;
+        end;
+      end;
+      var lClickAt := fClickAt.Match(aLine);
+      if assigned(lClickAt) then begin
+        lClose := "</v-click>";
+        lOpeningHtml := '<div data-click-at="' + lClickAt.Groups[1] + '">';
+      end;
+      if fInQuote then begin
+        var lRange := fQuoteRange.Match(aLine);
+        if assigned(lRange) then begin
+          lClose := "</div>";
+          lOpeningHtml := '<div data-quote-start="' + lRange.Groups[1] + '" data-quote-end="' + lRange.Groups[2] + '">';
+        end;
+      end;
       var lAside := fAside.Match(aLine);
       if assigned(lAside) then begin
         lClose := "</Aside>";
@@ -87,6 +151,7 @@ type
     property Metadata := new Dictionary<String, String>;
     property Source: not nullable String := "";
     property StartLine: Integer;
+    property Hidden: Boolean read Metadata["hide"]:ToLowerInvariant = "true";
   end;
 
   SlideDeck = public class
@@ -101,8 +166,8 @@ type
     class field fClock := Regex.FromPattern("^([0-9]+):([0-5][0-9])$");
     class field fDuration := Regex.FromPattern("^([0-9]+) *(s|m|min|h)?$");
     class field fColor := Regex.FromPattern("^#[0-9A-Fa-f]{6}$");
-    class field fInlineHtml := Regex.FromPattern('^(?:<span(?:\s+class\s*=\s*(?:"[a-z0-9_-]+(?:[ \t]+[a-z0-9_-]+)*"|''[a-z0-9_-]+(?:[ \t]+[a-z0-9_-]+)*''|[a-z0-9_-]+))?\s*>|</span\s*>|<br\s*/?>)$');
-    class field fBlockHtml := Regex.FromPattern('^<div(?:\s+class\s*=\s*(?:"[a-z0-9_-]+(?:[ \t]+[a-z0-9_-]+)*"|''[a-z0-9_-]+(?:[ \t]+[a-z0-9_-]+)*''|[a-z0-9_-]+))?\s*>$');
+    class field fInlineHtml := Regex.FromPattern('^(?:<(?:span|strong)(?:\s+class\s*=\s*(?:"[a-z0-9_!:.&\[\]-]+(?:[ \t]+[a-z0-9_!:.&\[\]-]+)*"|''[a-z0-9_!:.&\[\]-]+(?:[ \t]+[a-z0-9_!:.&\[\]-]+)*''|[a-z0-9_!:.&\[\]-]+))?\s*>|<span v-click(?:\.hide)?="[0-9]{1,3}">|</(?:span|strong)\s*>|</?(?:small|em)\s*>|<br\s*/?>)$');
+    class field fBlockHtml := Regex.FromPattern('^<div(?:\s+class\s*=\s*(?:"[a-z0-9_!:.&\[\]-]+(?:[ \t]+[a-z0-9_!:.&\[\]-]+)*"|''[a-z0-9_!:.&\[\]-]+(?:[ \t]+[a-z0-9_!:.&\[\]-]+)*''|[a-z0-9_!:.&\[\]-]+))?(?:\s+v-click="[0-9]{1,3}")?\s*>$');
 
     class method ReadFrontmatter(aLines: not nullable ImmutableList<String>; aStart: Integer; aValues: not nullable Dictionary<String, String>): Integer;
     begin
@@ -256,7 +321,16 @@ type
           lSeen.Add(lSlot);
         end;
       end;
-      for each lLine in aSource.Split(#10) do begin
+      var lLines := aSource.Split(#10);
+      var lIndex := 0;
+      while lIndex < length(lLines) do begin
+        var lLine := lLines[lIndex];
+        inc(lIndex);
+        if lReveals.InSwitchCase and (length(lFence) = 0) and (lLine.StartsWith("* ") or lLine.StartsWith("- ")) then
+          while (lIndex < length(lLines)) and lLines[lIndex].StartsWith("  <br/>") do begin
+            lLine := lLine + lLines[lIndex].TrimStart;
+            inc(lIndex);
+          end;
         var lTrim := lLine.TrimStart as not nullable;
         var lWidth := if length(lLine) - length(lTrim) < 4 then FenceWidth(lTrim) else 0;
         if not lComment and (lWidth > 0) then begin
@@ -299,6 +373,22 @@ type
             lDiagnostics.Add("Close the reveal before starting slot '" + lNamedSlot + "'.");
           if length(lTrim) > 0 then
             lOpenSlot();
+          if lDirective and (lTrimmed.StartsWith("<BarChart ") or lTrimmed.StartsWith("<ChartLegend ")) then begin
+            var lEnd := lIndex;
+            var lTag := new StringBuilder;
+            lTag.Append(lTrimmed);
+            while not lLines[lEnd-1].TrimEnd.EndsWith("/>") and (lEnd < length(lLines)) and
+              (length(lLines[lEnd].Trim) > 0) and not lLines[lEnd].TrimStart.StartsWith("<") do begin
+              lTag.Append(#10).Append(lLines[lEnd]);
+              inc(lEnd);
+            end;
+            var lChart := SlideChart.Render(lTag.ToString);
+            if assigned(lChart) then begin
+              lReveals.Marker(lBody, lChart);
+              lIndex := lEnd;
+              continue;
+            end;
+          end;
           if lDirective and ((lTrimmed = "<<<") or lTrimmed.StartsWith("<<< ") or lTrimmed.StartsWith("<<<" + #9)) then begin
             var lFailed: Boolean;
             lReveals.Marker(lBody, aContent.IncludeCode(lTrimmed, lDiagnostics, out lFailed));
@@ -344,6 +434,10 @@ type
           i := lEnd + 1;
           lBlock.Metadata["layout"] := fHeader["layout"];
           lBlock.Metadata["duration"] := fHeader["slideDuration"];
+          if fHeader.ContainsKey("hide") then begin
+            lBlock.Metadata["hide"] := fHeader["hide"];
+            fHeader.Remove("hide");
+          end;
           fHeader.Remove("layout");
           fHeader.Remove("slideDuration");
         end
@@ -393,10 +487,23 @@ type
     // The editor supplies a zero-based logical line; presentation numbers start at one.
     method SlideNumberForSourceLine(aLine: Integer): Integer;
     begin
-      for i := fSlides.Count - 1 downto 1 do
-        if aLine >= fSlides[i].StartLine then
-          exit i + 1;
-      exit if fSlides.Count > 0 then 1 else 0;
+      for each lSlide in fSlides do begin
+        if lSlide.Hidden then
+          continue;
+        if (result > 0) and (aLine < lSlide.StartLine) then
+          break;
+        inc(result);
+      end;
+    end;
+
+    method HasSamePresentationOrder(aOther: not nullable SlideDeck): Boolean; assembly;
+    begin
+      if Count <> aOther.Count then
+        exit false;
+      for each lSlide in fSlides index i do
+        if lSlide.Hidden <> aOther.fSlides[i].Hidden then
+          exit false;
+      exit true;
     end;
 
     method Outline: not nullable JsonArray;
@@ -582,9 +689,15 @@ type
     method Render(aRoot: not nullable String; aFolder: not nullable String; aIncludeNotes: Boolean;
       aEncodeAsset: nullable SlideAssetEncoder := nil; aInheritedStyle: nullable String := nil): not nullable JsonObject;
     begin
+      exit Render(aRoot, aFolder, aIncludeNotes, aEncodeAsset, aInheritedStyle, aFolder);
+    end;
+
+    method Render(aRoot, aFolder: not nullable String; aIncludeNotes: Boolean; aEncodeAsset: nullable SlideAssetEncoder;
+      aInheritedStyle: nullable String; aInheritedFolder: not nullable String): not nullable JsonObject;
+    begin
       var lStyle: nullable JsonObject;
       var lThemePackage: nullable SlideTheme;
-      var lStyleFolder := aFolder;
+      var lStyleFolder := if not assigned(StyleReference) and assigned(aInheritedStyle) then aInheritedFolder else aFolder;
       var lStyleError: nullable String;
       var lRevision := fRevision;
       var lReference := coalesce(StyleReference, aInheritedStyle);
@@ -593,12 +706,12 @@ type
           if lReference.EndsWith(SlideTheme.Extension, true) then begin
             if lReference.StartsWith("/") or lReference.Contains(":") or lReference.Contains("\") or lReference.Contains(#0) then
               raise new Exception("Use a deck-relative path to the theme package.");
-            lThemePackage := new SlideTheme(aRoot, Path.Combine(aFolder, lReference), aEncodeAsset);
+            lThemePackage := new SlideTheme(aRoot, SlideFiles.ResourcePath(lStyleFolder, lReference), aEncodeAsset);
             lStyle := lThemePackage.Manifest;
             lRevision := SlideFiles.Revision(fRevision + lThemePackage.Revision);
           end
           else begin
-            var lStylePath := SlideFiles.Resolve(aRoot, aFolder, lReference);
+            var lStylePath := SlideFiles.Resolve(aRoot, lStyleFolder, lReference);
             if not assigned(lStylePath) or not lStylePath.EndsWith(".json", true) then
               raise new Exception("Style file is missing or outside the workspace.");
             var lText := File.ReadText(lStylePath) as not nullable;
@@ -623,11 +736,15 @@ type
       var lContent := new SlideContent(aRoot, aFolder);
       var lThemeLayouts := if assigned(lThemePackage) then lThemePackage.Manifest["layouts"] as nullable JsonObject else nil;
       for each lSlide in fSlides do begin
+        if lSlide.Hidden then
+          continue;
         var lLayout := coalesce(lSlide.Metadata["layout"], "default") as not nullable;
         var lRendered := RenderBody(lSlide.Source, lOptions, aIncludeNotes, lLayout, lThemeLayouts, lContent);
         var lTheme := coalesce(lSlide.Metadata["theme"], fHeader["theme"]);
         if not (lTheme in ["light", "dark"]) then
           lTheme := if lLayout in ["cover", "section"] then "dark" else "light";
+        if (fHeader["theme"] = "ekon") and not assigned(lReference) then
+          lRendered["ekon"] := true;
         lRendered["layout"] := lLayout;
         lRendered["theme"] := lTheme as not nullable;
         var lVariant := if assigned(lStyle) then lStyle[lTheme] as nullable JsonObject else nil;

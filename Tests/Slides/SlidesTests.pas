@@ -17,6 +17,49 @@ type
   DeckTests = public class(Test)
   public
 
+    method ConvertsOnDemandAndKeepsTheMarkdownAndNarration;
+    begin
+      var lRoot := SlideFiles.CanonicalPath(Path.Combine(NSTemporaryDirectory as String, Guid.NewGuid.ToString));
+      Folder.Create(lRoot);
+      try
+        var lPath := Path.Combine(lRoot, 'Talk.slides');
+        SlideFiles.CreateNew(lPath, #$FEFF + '# Talk' + #13#10 + '![Logo](logo.svg)');
+        var lBytes := SlideFiles.RevisionBytes(File.ReadBytes(lPath));
+        var lOriginal := File.ReadText(lPath);
+        var lLogo := Path.Combine(lRoot, 'logo.svg');
+        SlideFiles.CreateNew(lLogo, '<svg/>');
+        var lLegacy := Path.Combine(lRoot, 'Talk.slides-performance');
+        Folder.Create(Path.Combine(lLegacy, 'audio'), true);
+        SlideFiles.CreateNew(Path.Combine(lLegacy, 'performance.json'), '{"version":1}');
+        SlideFiles.CreateNew(Path.Combine(lLegacy, 'audio', 'clip.pcm'), 'clip');
+        Check.IsTrue(SlideFiles.DeckExists(lPath));
+        Check.AreEqual(lPath, SlideFiles.DeckSource(lPath));
+        Check.IsTrue(File.Exists(lPath));
+        SlideFiles.EnsureDeckBundle(lPath);
+        SlideFiles.EnsureDeckBundle(lPath);
+        Check.AreEqual(Path.Combine(lPath, 'slides.md'), SlideFiles.DeckSource(lPath));
+        Check.AreEqual(lBytes, SlideFiles.RevisionBytes(File.ReadBytes(SlideFiles.DeckSource(lPath))));
+        Check.AreEqual('{"version":1}', File.ReadText(Path.Combine(lPath, 'performance', 'performance.json')));
+        Check.AreEqual('clip', File.ReadText(Path.Combine(lPath, 'performance', 'audio', 'clip.pcm')));
+        Check.AreEqual(lLogo, SlideFiles.Resolve(lRoot, SlideFiles.DeckFolder(lPath), 'logo.svg'));
+        SlideFiles.CreateNew(Path.Combine(lPath, 'logo.svg'), '<svg>internal</svg>');
+        Check.AreEqual(Path.Combine(lPath, 'logo.svg'), SlideFiles.Resolve(lRoot, SlideFiles.DeckFolder(lPath), 'logo.svg'));
+        Check.IsFalse(SlideFiles.TryWriteSource(lPath, 'old revision', '# Updated'));
+        Check.IsTrue(SlideFiles.TryWriteSource(lPath, lOriginal, '# Updated'));
+        Check.AreEqual('# Updated', File.ReadText(SlideFiles.DeckSource(lPath)));
+        Check.IsTrue(File.Exists(Path.Combine(lPath, 'performance', 'performance.json')));
+        var lInvalid := Path.Combine(lRoot, 'Invalid.slides');
+        Folder.Create(lInvalid);
+        Check.IsFalse(SlideFiles.DeckExists(lInvalid));
+        var lError: NSError := nil;
+        Check.IsTrue(NSFileManager.defaultManager.createSymbolicLinkAtPath(Path.Combine(lInvalid, 'slides.md'))
+          withDestinationPath(lLogo) error(var lError));
+        Check.IsFalse(SlideFiles.DeckExists(lInvalid));
+      finally
+        Folder.Delete(lRoot);
+      end;
+    end;
+
     method MapsSourceLinesUsingParsedSlideBoundaries;
     begin
       var lDeck := new SlideDeck(["---", "title: Example", "---", "# First", "",
@@ -27,6 +70,91 @@ type
       Check.AreEqual(2, lDeck.SlideNumberForSourceLine(11));
       Check.AreEqual(2, lDeck.SlideNumberForSourceLine(14));
       Check.AreEqual(0, new SlideDeck("").SlideNumberForSourceLine(0));
+    end;
+
+    method HiddenPagesKeepSourceIndicesAndSkipPresentation;
+    begin
+      var lDeck := new SlideDeck(["---", "hide: true", "---", "# Hidden cover", "---",
+        "# Visible", "---", "hide: true", "---", "# Hidden middle", "---", "# Last",
+        "", "<small>Notice</small>"].JoinedString(#10) as not nullable);
+      Check.AreEqual(4, lDeck.Count);
+      Check.AreEqual(4, lDeck.Outline.Count);
+      Check.AreEqual(1, lDeck.SlideNumberForSourceLine(0));
+      Check.AreEqual(1, lDeck.SlideNumberForSourceLine(9));
+      Check.AreEqual(2, lDeck.SlideNumberForSourceLine(11));
+      var lSlides := new SlideDeck(lDeck.Serialize).Render("/tmp", "/tmp", false)["slides"] as JsonArray;
+      Check.AreEqual(2, lSlides.Count);
+      Check.IsTrue(lSlides[0]["html"].StringValue.Contains("Visible"));
+      Check.IsTrue(lSlides[1]["html"].StringValue.Contains("<small>Notice</small>"));
+      Check.AreEqual(0, new SlideDeck("---"+#10+"hide: true"+#10+"---"+#10+"# Hidden").SlideNumberForSourceLine(3));
+    end;
+
+    method RendersSignedHorizontalRowsInPrecomputedOrder;
+    begin
+      var lDeck := new SlideDeck(['# Growth', '', '<BarChart signed unit="%" :rows="[',
+        '{label: ''Pascal'', value: 51, category: ''pascal'', note: ''before & after''},',
+        '{label: ''Ada'', value: -29, category: ''older''}]" />'].JoinedString(#10) as not nullable);
+      var lHtml := lDeck.Render("/tmp", "/tmp", false)["slides"][0]["html"].StringValue;
+      Check.IsTrue(lHtml.Contains('class="bar-chart horizontal-bars"'));
+      Check.IsTrue(lHtml.Contains('class="growth-row chart-pascal" title="before &amp; after"'));
+      Check.IsTrue(lHtml.Contains('>+51%</span>'));
+      Check.IsTrue(lHtml.Contains('style="width:0%"'));
+    end;
+
+    method RendersRatioGuidesWithPrecomputedBars;
+    begin
+      var lDeck := new SlideDeck(['# Growth', '',
+        '<BarChart :reference="1" reference-label="1 = kept pace" :decimals="2" :band="{from:0.27,to:0.32,label:''A & B''}" :rows="[{label:''Pascal'',value:0.45}]" />'].JoinedString(#10) as not nullable);
+      var lHtml := lDeck.Render("/tmp", "/tmp", false)["slides"][0]["html"].StringValue;
+      Check.IsTrue(lHtml.Contains('class="growth-reference" style="left:92.'));
+      Check.IsTrue(lHtml.Contains('class="growth-band"'));
+      Check.IsTrue(lHtml.Contains('A &amp; B'));
+      Check.IsTrue(lHtml.Contains('>0.45</span>'));
+    end;
+
+    method RendersLiteralChartDataAndLeavesBindingsAndCodeAlone;
+    begin
+      var lDeck := new SlideDeck(['# Rankings', '',
+        '<ChartLegend width="auto" :items="[{label: ''Pascal'', color: ''accent''}]" />', '',
+        '<BarChart vertical unit="%" :decimals="2" :rows="[',
+        '  {label: ''A & B'', value: 0.78, category: ''mainstream''},',
+        ']" />', '', '<BarChart vertical :rows="rows" />', '',
+        '```text', '<BarChart vertical :rows="[]" />', '```'].JoinedString(#10) as not nullable);
+      var lHtml := lDeck.Render("/tmp", "/tmp", false)["slides"][0]["html"].StringValue;
+      Check.IsTrue(lHtml.Contains('class="chart-legend chart-auto"'));
+      Check.IsTrue(lHtml.Contains('class="chart-column chart-mainstream" title="A &amp; B: 0.78%"'));
+      Check.IsTrue(lHtml.Contains('&lt;BarChart'));
+      Check.IsTrue(lHtml.Contains('<code class='));
+    end;
+
+    method SwitchRendersNumberedCasesAndTimedColumns;
+    begin
+      var lDeck := new SlideDeck(['# Sequence', '', '<v-switch>', '<template #0>', '', 'Opening', '',
+        '</template>', '<template #1-4>', '', 'Later', '', '</template>', '</v-switch>', '',
+        '<div class="reflection" v-click="2">', '', 'Side note', '', '</div>', '',
+        '<v-click at="3">', '', 'Closing', '', '</v-click>'].JoinedString(#10) as not nullable);
+      var lHtml := lDeck.Render("/tmp", "/tmp", false)["slides"][0]["html"].StringValue;
+      Check.IsTrue(lHtml.Contains('class="slide-switch"'));
+      Check.IsTrue(lHtml.Contains('data-switch-start="0" data-switch-end="1"'));
+      Check.IsTrue(lHtml.Contains('data-switch-start="1" data-switch-end="4"'));
+      Check.IsTrue(lHtml.Contains('<div class="reflection" v-click="2">'));
+      Check.IsTrue(lHtml.Contains('data-click-at="3"'));
+      Check.IsFalse(lHtml.Contains('&lt;template'));
+    end;
+
+    method PullQuoteRendersNamedSlotsAndExplicitRevealBounds;
+    begin
+      var lDeck := new SlideDeck(['---', 'theme: ekon', '---', '<PullQuote>', '',
+        '*Quotation*', '', '<template #source>Author</template>', '<template #after>',
+        '<div v-click="[1, 2]">', '', 'Question', '', '</div>', '</template>', '</PullQuote>'].JoinedString(#10) as not nullable);
+      var lSlide := lDeck.Render("/tmp", "/tmp", false)["slides"][0];
+      Check.IsTrue(lSlide["ekon"].BooleanValue);
+      var lHtml := lSlide["html"].StringValue;
+      Check.IsTrue(lHtml.Contains('class="pull-quote"'));
+      Check.IsTrue(lHtml.Contains('class="quote-source"'));
+      Check.IsTrue(lHtml.Contains('class="quote-after"'));
+      Check.IsTrue(lHtml.Contains('data-quote-start="1" data-quote-end="2"'));
+      Check.IsFalse(lHtml.Contains('&lt;template'));
     end;
 
     method RendersNotesRevealsAndDurations;
@@ -249,10 +377,17 @@ type
         SlideFiles.CreateNew(Path.Combine(lRoot, "one-nl.slides"), "# Een");
         SlideFiles.CreateNew(lTwo, "# Two");
         var lFirst := lHost.OpenDeck(lRoot, lOne);
+        var lCompanion := Path.Combine(lRoot, "one-de.slides");
+        SlideFiles.EnsureDeckBundle(lCompanion);
+        SlideFiles.CreateNew(Path.Combine(lCompanion, "art.svg"), "<svg/>");
+        SlideFiles.WriteAtomically(SlideFiles.DeckSource(lCompanion),
+          "---" + #10 + "language: fr" + #10 + "---" + #10 + "# Un" + #10 + "![Illustration](art.svg)");
+        SlideFiles.EnsureDeckBundle(lOne);
         var lGerman := JsonObject.FromString(Http.GetString(Url.UrlWithString(lFirst.URL + "deck?pane=1&language=de")));
         Check.AreEqual("de", lGerman["language"]:StringValue);
+        Check.IsTrue(lGerman["slides"][0]["html"].StringValue.Contains("one%2Dde%2Eslides%2Fart%2Esvg"));
         Check.AreEqual("fr", lGerman["captionLanguage"]:StringValue);
-        Check.AreEqual("en,fr", lHost.SplitCaptionLanguages(lFirst, new SlideDeck(File.ReadText(lOne))).JoinedString(","));
+        Check.AreEqual("en,fr", lHost.SplitCaptionLanguages(lFirst, new SlideDeck(File.ReadText(SlideFiles.DeckSource(lOne)))).JoinedString(","));
         var lDutch := JsonObject.FromString(Http.GetString(Url.UrlWithString(lFirst.URL + "deck?pane=1&language=nl")));
         Check.IsFalse(length(lDutch["captionLanguage"]:StringValue) > 0);
         var lSpanish := JsonObject.FromString(Http.GetString(Url.UrlWithString(lFirst.URL + "deck?pane=1&language=es")));
@@ -312,6 +447,8 @@ type
           "# Audience" + #10#10 + "![Shared art](<shared art.svg>)" + #10#10 + "<<< ./demo.pas" + #10#10 + "<!-- Private note -->");
         var lHost := new SlideHost(lRoot, lRoot);
         var lHtml := lHost.ExportAudienceHtml(lRoot, lPath);
+        SlideFiles.EnsureDeckBundle(lPath);
+        Check.IsTrue(lHost.ExportAudienceHtml(lRoot, lPath).Contains("embedded snippet content"));
         Check.AreEqual(0, lHost.Port);
         Check.IsTrue(lHtml.Contains('id="exported-deck"'));
         Check.IsTrue(lHtml.Contains('data:image/png;base64,'));

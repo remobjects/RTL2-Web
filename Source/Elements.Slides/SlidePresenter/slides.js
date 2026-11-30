@@ -145,6 +145,28 @@ function revealElements(container) {
   return container.querySelectorAll('[data-reveal="click"], [data-reveal="after"], pre > code');
 }
 
+function quoteReveals(container) {
+  return Array.from(container.querySelectorAll('.pull-quote [v-click], .pull-quote [v-click\\.hide], .pull-quote [data-quote-start]'), element => ({
+    element,
+    start: Number(element.getAttribute('v-click') ?? element.dataset.quoteStart ?? 0),
+    end: Number(element.getAttribute('v-click.hide') ?? element.dataset.quoteEnd ?? Infinity),
+  }));
+}
+
+function quoteStepCount(container) {
+  return quoteReveals(container).reduce((max, {start, end}) =>
+    Math.max(max, start, Number.isFinite(end) ? end : 0), 0);
+}
+
+function numberedReveals(container) {
+  return Array.from(container.querySelectorAll('.slide-switch > [data-switch-start], [data-click-at], div[v-click]'), element => {
+    const isCase = element.hasAttribute('data-switch-start');
+    const start = Number(element.dataset.switchStart ?? element.dataset.clickAt ?? element.getAttribute('v-click'));
+    const end = isCase ? Number(element.dataset.switchEnd) : Infinity;
+    return {element, start, end, last: isCase ? end - 1 : start};
+  });
+}
+
 function revealCount(page) {
   const template = document.createElement('template');
   template.innerHTML = page.html;
@@ -153,16 +175,71 @@ function revealCount(page) {
     if (element.dataset.reveal === 'click') count += Number(element.dataset.revealDelay ?? 1);
     else if (!element.dataset.reveal) count += (codeInfo(element)?.[2]?.split('|').length ?? 1) - 1;
   }
-  return count;
+  return numberedReveals(template.content).reduce((max, reveal) => Math.max(max, reveal.last),
+    Math.max(count, quoteStepCount(template.content)));
+}
+
+let chartModes = {};
+
+function applyChartMode(chart, mode) {
+  chart.classList.toggle('use-powerhouse', Boolean(mode & 1));
+  chart.classList.toggle('use-categories', Boolean(mode & 2));
+  for (const button of chart.querySelectorAll('button[data-chart-bit]')) {
+    const bit = Number(button.dataset.chartBit);
+    const on = Boolean(mode & bit);
+    button.setAttribute('aria-pressed', String(on));
+    button.textContent = bit === 1 ? 'Growth: ' + (on ? 'powerhouse' : 'momentum')
+      : 'Categories: ' + (on ? 'on' : 'off');
+  }
+}
+
+function syncChartModes(modes) {
+  if (!modes) return;
+  chartModes = modes;
+  for (const chart of document.querySelectorAll('.growth-chart[data-chart-slide]'))
+    applyChartMode(chart, chartModes[chart.dataset.chartSlide] ?? 0);
+}
+
+function prepareGrowthChart(container, page) {
+  const chart = container.querySelector('.growth-chart');
+  if (!chart) return;
+  const number = deck.slides.indexOf(page) + 1;
+  chart.dataset.chartSlide = number;
+  const controls = document.createElement('div');
+  controls.className = 'growth-controls';
+  for (const bit of (chart.querySelector('.powerhouse-view') ? [2, 1] : [2])) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.chartBit = bit;
+    button.disabled = container !== slide;
+    button.addEventListener('click', event => {
+      event.stopPropagation();
+      const mode = (chartModes[number] ?? 0) ^ bit;
+      syncChartModes({...chartModes, [number]: mode});
+      if (!exportedDeck) publishState('slide=' + number + '&chartMode=' + mode, 'Could not synchronize the chart.');
+    });
+    controls.append(button);
+  }
+  chart.prepend(controls);
+  applyChartMode(chart, chartModes[number] ?? 0);
 }
 
 function renderSlide(container, page) {
   container.innerHTML = page?.html ?? '';
+  prepareGrowthChart(container, page);
+  if (page?.ekon) {
+    // Slidev treats a newline following an explicit break as a soft wrap.
+    for (const br of container.querySelectorAll('p > br + br')) {
+      if (br.nextSibling?.nodeType === Node.TEXT_NODE && br.nextSibling.textContent.startsWith('\n'))
+        br.remove();
+    }
+  }
   for (const paragraph of container.querySelectorAll('p:has(> br)')) {
     if (!paragraph.textContent.trim() && Array.from(paragraph.children).every(child => child.localName === 'br')) {
       paragraph.classList.add('slide-break');
     }
   }
+  container.toggleAttribute('data-ekon', Boolean(page?.ekon));
   container.dataset.layout = page?.layout ?? 'default';
   container.dataset.theme = page?.theme ?? '';
   container.scrollTop = 0;
@@ -214,6 +291,20 @@ function renderSlide(container, page) {
         element.style.background = ranges[index] ?? '';
       });
     }
+  }
+
+  for (const {element, start, end} of quoteReveals(container)) {
+    lastStep = Math.max(lastStep, start, Number.isFinite(end) ? end : 0);
+    updates.push(value => { element.hidden = value < start || value >= end; });
+  }
+
+  for (const {element, start, end, last} of numberedReveals(container)) {
+    lastStep = Math.max(lastStep, last);
+    updates.push(value => {
+      const hidden = value < start || value >= end;
+      element.classList.toggle('unrevealed', hidden);
+      element.inert = hidden;
+    });
   }
 
   const ready = page ? drawDiagrams(container) : Promise.resolve();
@@ -460,6 +551,7 @@ function publishState(query, errorMessage) {
     const response = await fetch('state?' + query, {method: 'POST'});
     if (!response.ok) throw new Error(errorMessage);
     const state = await response.json();
+    if (pendingUpdates === 1) syncChartModes(state.chartModes);
     stateVersion = state.version;
     positionVersion = state.positionVersion ?? positionVersion;
     audienceLanguage = state.language ?? 'original';
@@ -556,6 +648,7 @@ async function refreshPosition() {
           else showAudienceCaption(state.caption || '', state.captionLanguage);
         }
         if (!pendingUpdates && state.version > stateVersion) {
+          syncChartModes(state.chartModes);
           stateVersion = state.version;
           audienceLanguage = state.language ?? 'original';
           syncLanguageSelect();

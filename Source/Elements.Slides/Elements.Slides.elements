@@ -27,6 +27,7 @@
       <HintPath>..\Elements.Markdown\Bin\Debug\macOS\libElementsMarkdown.fx</HintPath>
     </Reference>
     <Compile Include="SlideDeck.pas" />
+    <Compile Include="SlideChart.pas" />
     <Compile Include="SlideFiles.pas" />
     <Compile Include="SlideHost.pas" />
     <Compile Include="SlideTheme.pas" />
