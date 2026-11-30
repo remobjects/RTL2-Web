@@ -15,11 +15,26 @@ type
   end;
 
   DeckTests = public class(Test)
+  private
+    property TempRoot: not nullable String read Environment.TempFolder.FullPath;
+
+    method MakeLink(aPath, aTarget: not nullable String; aDirectory: Boolean);
+    begin
+      {$IF TOFFEE}
+      var lError: NSError := nil;
+      Check.IsTrue(NSFileManager.defaultManager.createSymbolicLinkAtPath(aPath) withDestinationPath(aTarget) error(var lError));
+      {$ELSE}
+      if aDirectory then
+        System.IO.Directory.CreateSymbolicLink(aPath, aTarget)
+      else
+        System.IO.File.CreateSymbolicLink(aPath, aTarget);
+      {$ENDIF}
+    end;
   public
 
     method ConvertsOnDemandAndKeepsTheMarkdownAndNarration;
     begin
-      var lRoot := SlideFiles.CanonicalPath(Path.Combine(NSTemporaryDirectory as String, Guid.NewGuid.ToString));
+      var lRoot := SlideFiles.CanonicalPath(Path.Combine(TempRoot, Guid.NewGuid.ToString));
       Folder.Create(lRoot);
       try
         var lPath := Path.Combine(lRoot, 'Talk.slides');
@@ -51,14 +66,60 @@ type
         var lInvalid := Path.Combine(lRoot, 'Invalid.slides');
         Folder.Create(lInvalid);
         Check.IsFalse(SlideFiles.DeckExists(lInvalid));
-        var lError: NSError := nil;
-        Check.IsTrue(NSFileManager.defaultManager.createSymbolicLinkAtPath(Path.Combine(lInvalid, 'slides.md'))
-          withDestinationPath(lLogo) error(var lError));
+        MakeLink(Path.Combine(lInvalid, 'slides.md'), lLogo, false);
         Check.IsFalse(SlideFiles.DeckExists(lInvalid));
       finally
         Folder.Delete(lRoot);
       end;
     end;
+
+    method FailedConversionPreservesTheOriginalDocument;
+    begin
+      var lRoot := SlideFiles.CanonicalPath(Path.Combine(TempRoot, Guid.NewGuid.ToString));
+      Folder.Create(lRoot);
+      try
+        var lPath := Path.Combine(lRoot, 'Talk.slides');
+        SlideFiles.CreateNew(lPath, '# Original');
+        MakeLink(Path.Combine(lRoot, 'Talk.slides-performance'), lRoot, true);
+        var lFailed := false;
+        try
+          SlideFiles.EnsureDeckBundle(lPath);
+        except
+          on E: Exception do lFailed := true;
+        end;
+        Check.IsTrue(lFailed);
+        Check.IsTrue(File.Exists(lPath));
+        Check.AreEqual('# Original', File.ReadText(lPath));
+        Check.AreEqual(1, Folder.GetSubfolders(lRoot).Count);
+      finally
+        Folder.Delete(lRoot);
+      end;
+    end;
+
+    {$IF ECHOES}
+    method RecoversPackageAfterOriginalMovedBeforePublish;
+    begin
+      var lRoot := SlideFiles.CanonicalPath(Path.Combine(TempRoot, Guid.NewGuid.ToString));
+      Folder.Create(lRoot);
+      try
+        var lPath := Path.Combine(lRoot, 'Talk.slides');
+        SlideFiles.CreateNew(lPath, '# Original' + #13#10);
+        var lKey := if System.OperatingSystem.IsWindows then lPath.ToUpperInvariant else lPath;
+        var lPending := Path.Combine(lRoot, '.slides-converting-' + SlideFiles.Revision(lKey));
+        var lPackage := Path.Combine(lPending, 'package');
+        Folder.Create(Path.Combine(lPackage, 'performance'), true);
+        SlideFiles.CreateNew(Path.Combine(lPending, 'document'), lPath);
+        SlideFiles.CreateNew(Path.Combine(lPackage, 'performance', 'performance.json'), '{}');
+        System.IO.File.Move(lPath, Path.Combine(lPackage, 'slides.md'));
+        Check.IsTrue(SlideFiles.DeckExists(lPath));
+        Check.AreEqual('# Original' + #13#10, File.ReadText(SlideFiles.DeckSource(lPath)));
+        Check.AreEqual('{}', File.ReadText(Path.Combine(lPath, 'performance', 'performance.json')));
+        Check.IsFalse(Folder.Exists(lPending));
+      finally
+        Folder.Delete(lRoot);
+      end;
+    end;
+    {$ENDIF}
 
     method MapsSourceLinesUsingParsedSlideBoundaries;
     begin
@@ -82,7 +143,7 @@ type
       Check.AreEqual(1, lDeck.SlideNumberForSourceLine(0));
       Check.AreEqual(1, lDeck.SlideNumberForSourceLine(9));
       Check.AreEqual(2, lDeck.SlideNumberForSourceLine(11));
-      var lSlides := new SlideDeck(lDeck.Serialize).Render("/tmp", "/tmp", false)["slides"] as JsonArray;
+      var lSlides := new SlideDeck(lDeck.Serialize).Render(TempRoot, TempRoot, false)["slides"] as JsonArray;
       Check.AreEqual(2, lSlides.Count);
       Check.IsTrue(lSlides[0]["html"].StringValue.Contains("Visible"));
       Check.IsTrue(lSlides[1]["html"].StringValue.Contains("<small>Notice</small>"));
@@ -94,7 +155,7 @@ type
       var lDeck := new SlideDeck(['# Growth', '', '<BarChart signed unit="%" :rows="[',
         '{label: ''Pascal'', value: 51, category: ''pascal'', note: ''before & after''},',
         '{label: ''Ada'', value: -29, category: ''older''}]" />'].JoinedString(#10) as not nullable);
-      var lHtml := lDeck.Render("/tmp", "/tmp", false)["slides"][0]["html"].StringValue;
+      var lHtml := lDeck.Render(TempRoot, TempRoot, false)["slides"][0]["html"].StringValue;
       Check.IsTrue(lHtml.Contains('class="bar-chart horizontal-bars"'));
       Check.IsTrue(lHtml.Contains('class="growth-row chart-pascal" title="before &amp; after"'));
       Check.IsTrue(lHtml.Contains('>+51%</span>'));
@@ -105,7 +166,7 @@ type
     begin
       var lDeck := new SlideDeck(['# Growth', '',
         '<BarChart :reference="1" reference-label="1 = kept pace" :decimals="2" :band="{from:0.27,to:0.32,label:''A & B''}" :rows="[{label:''Pascal'',value:0.45}]" />'].JoinedString(#10) as not nullable);
-      var lHtml := lDeck.Render("/tmp", "/tmp", false)["slides"][0]["html"].StringValue;
+      var lHtml := lDeck.Render(TempRoot, TempRoot, false)["slides"][0]["html"].StringValue;
       Check.IsTrue(lHtml.Contains('class="growth-reference" style="left:92.'));
       Check.IsTrue(lHtml.Contains('class="growth-band"'));
       Check.IsTrue(lHtml.Contains('A &amp; B'));
@@ -120,7 +181,7 @@ type
         '  {label: ''A & B'', value: 0.78, category: ''mainstream''},',
         ']" />', '', '<BarChart vertical :rows="rows" />', '',
         '```text', '<BarChart vertical :rows="[]" />', '```'].JoinedString(#10) as not nullable);
-      var lHtml := lDeck.Render("/tmp", "/tmp", false)["slides"][0]["html"].StringValue;
+      var lHtml := lDeck.Render(TempRoot, TempRoot, false)["slides"][0]["html"].StringValue;
       Check.IsTrue(lHtml.Contains('class="chart-legend chart-auto"'));
       Check.IsTrue(lHtml.Contains('class="chart-column chart-mainstream" title="A &amp; B: 0.78%"'));
       Check.IsTrue(lHtml.Contains('&lt;BarChart'));
@@ -133,7 +194,7 @@ type
         '</template>', '<template #1-4>', '', 'Later', '', '</template>', '</v-switch>', '',
         '<div class="reflection" v-click="2">', '', 'Side note', '', '</div>', '',
         '<v-click at="3">', '', 'Closing', '', '</v-click>'].JoinedString(#10) as not nullable);
-      var lHtml := lDeck.Render("/tmp", "/tmp", false)["slides"][0]["html"].StringValue;
+      var lHtml := lDeck.Render(TempRoot, TempRoot, false)["slides"][0]["html"].StringValue;
       Check.IsTrue(lHtml.Contains('class="slide-switch"'));
       Check.IsTrue(lHtml.Contains('data-switch-start="0" data-switch-end="1"'));
       Check.IsTrue(lHtml.Contains('data-switch-start="1" data-switch-end="4"'));
@@ -147,7 +208,7 @@ type
       var lDeck := new SlideDeck(['---', 'theme: ekon', '---', '<PullQuote>', '',
         '*Quotation*', '', '<template #source>Author</template>', '<template #after>',
         '<div v-click="[1, 2]">', '', 'Question', '', '</div>', '</template>', '</PullQuote>'].JoinedString(#10) as not nullable);
-      var lSlide := lDeck.Render("/tmp", "/tmp", false)["slides"][0];
+      var lSlide := lDeck.Render(TempRoot, TempRoot, false)["slides"][0];
       Check.IsTrue(lSlide["ekon"].BooleanValue);
       var lHtml := lSlide["html"].StringValue;
       Check.IsTrue(lHtml.Contains('class="pull-quote"'));
@@ -164,7 +225,7 @@ type
         "```text"+#10+"---"+#10+"```"+#10#10+"<!--"+#10+"Only for the speaker"+#10+"-->"+#10+
         "---"+#10+"# Second");
       Check.AreEqual(2, lDeck.Count);
-      var lPresenter := lDeck.Render("/tmp", "/tmp", true);
+      var lPresenter := lDeck.Render(TempRoot, TempRoot, true);
       var lSlides := lPresenter["slides"] as JsonArray;
       var lFirst := lSlides[0] as JsonObject;
       Check.IsTrue(lFirst["html"].StringValue.Contains('data-reveal="list"'));
@@ -172,7 +233,7 @@ type
       Check.IsTrue(lFirst["notes"].StringValue.Contains("Only for the speaker"));
       Check.AreEqual(Int64(90), lFirst["duration"].IntegerValue);
       Check.AreEqual(Int64(300), lPresenter["duration"].IntegerValue);
-      var lAudience := lDeck.Render("/tmp", "/tmp", false);
+      var lAudience := lDeck.Render(TempRoot, TempRoot, false);
       Check.IsFalse(assigned(((lAudience["slides"] as JsonArray)[0] as JsonObject)["notes"]));
     end;
 
@@ -183,7 +244,7 @@ type
         'First<br/>second <span class=''two classes''>text</span>' + #10#10 +
         '<span class="eyebrow" onclick="example()">escaped</span> <script>escaped</script>' + #10#10 +
         '`<span class="example">literal</span>`');
-      var lSlide := (lDeck.Render("/tmp", "/tmp", false)["slides"] as JsonArray)[0] as JsonObject;
+      var lSlide := (lDeck.Render(TempRoot, TempRoot, false)["slides"] as JsonArray)[0] as JsonObject;
       var lHtml := lSlide["html"].StringValue;
       Check.IsTrue(lHtml.Contains('<p><span class="eyebrow">01 · AI consulting</span></p>'));
       Check.IsTrue(lHtml.Contains('AI that works<span class="headline-punctuation">.</span></h1>'));
@@ -201,7 +262,7 @@ type
         '<div class="byline" onclick="example()">Escaped</div>' + #10#10 +
         '<div><script>escaped</script></div>' + #10#10 +
         '~~~html' + #10 + '<div class="byline">Literal</div>' + #10 + '~~~';
-      var lSlide := (new SlideDeck(lSource).Render("/tmp", "/tmp", false)["slides"] as JsonArray)[0] as JsonObject;
+      var lSlide := (new SlideDeck(lSource).Render(TempRoot, TempRoot, false)["slides"] as JsonArray)[0] as JsonObject;
       var lHtml := lSlide["html"].StringValue;
       Check.IsTrue(lHtml.Contains('<div class="byline">Author<br><strong>Affiliation</strong></div>'));
       Check.IsTrue(lHtml.Contains('<div class="wrapper">'));
@@ -218,7 +279,7 @@ type
         "::left::" + #10 + '<v-click>' + #10 + "Left" + #10 + "</v-click>" + #10 + '~~~text' + #10 +
         '::bottom::' + #10 + '<<< missing.pas' + #10 + '~~~' + #10 +
         "::bottom::" + #10 + "Footer" + #10 + "<!--" + #10 + "::notes::" + #10 + "-->";
-      var lSlide := (new SlideDeck(lSource).Render("/tmp", "/tmp", true)["slides"] as JsonArray)[0] as JsonObject;
+      var lSlide := (new SlideDeck(lSource).Render(TempRoot, TempRoot, true)["slides"] as JsonArray)[0] as JsonObject;
       var lHtml := lSlide["html"].StringValue;
       Check.IsTrue(lHtml.Contains('class="slide-slot-grid"'));
       Check.IsTrue(lHtml.IndexOf('data-slot="right"') < lHtml.IndexOf('data-slot="left"'));
@@ -226,7 +287,7 @@ type
       Check.IsTrue(lHtml.Contains('::bottom::' + #10 + '&lt;&lt;&lt; missing.pas'));
       Check.IsTrue(lSlide["notes"].StringValue.Contains("::notes::"));
       Check.IsFalse(assigned(lSlide["diagnostics"]));
-      var lFallback := (new SlideDeck(lSource.Replace("two-cols-header", "unknown")).Render("/tmp", "/tmp", true)["slides"] as JsonArray)[0] as JsonObject;
+      var lFallback := (new SlideDeck(lSource.Replace("two-cols-header", "unknown")).Render(TempRoot, TempRoot, true)["slides"] as JsonArray)[0] as JsonObject;
       Check.IsFalse(lFallback["html"].StringValue.Contains('class="slide-slot-grid"'));
       Check.IsTrue(assigned(lFallback["diagnostics"]));
     end;
@@ -237,7 +298,7 @@ type
         '::bottomleft::' + #10 + '<Aside v-click="''+2''" title="Details <here>">' + #10 +
         '* Read **this**' + #10 + '</Aside>' + #10 + '::output::' + #10 +
         '<RunPanel id="demo" title="demo.py" fill />';
-      var lSlide := (new SlideDeck(lSource).Render("/tmp", "/tmp", true)["slides"] as JsonArray)[0] as JsonObject;
+      var lSlide := (new SlideDeck(lSource).Render(TempRoot, TempRoot, true)["slides"] as JsonArray)[0] as JsonObject;
       var lHtml := lSlide["html"].StringValue;
       Check.IsTrue(lHtml.Contains('data-slot="bottomleft"'));
       Check.IsTrue(lHtml.Contains('data-reveal="click" data-reveal-delay="2"'));
@@ -250,7 +311,7 @@ type
 
     method TracksAndConfinesExternalCodeIncludes;
     begin
-      var lRoot := SlideFiles.CanonicalPath(Path.Combine(NSTemporaryDirectory as String, NSUUID.UUID.UUIDString as String));
+      var lRoot := SlideFiles.CanonicalPath(Path.Combine(TempRoot, Guid.NewGuid.ToString));
       var lDeckFolder := Path.Combine(lRoot, "decks");
       Folder.Create(lRoot, true);
       Folder.Create(lDeckFolder, true);
@@ -292,12 +353,12 @@ type
     begin
       for each lSetting in ["presentationTimer", "slideTimer"] do begin
         var lDeck := new SlideDeck("---" + #10 + lSetting + ": false" + #10 + "---" + #10 + "# Slide");
-        var lPresenter := lDeck.Render("/tmp", "/tmp", true);
+        var lPresenter := lDeck.Render(TempRoot, TempRoot, true);
         Check.IsTrue(assigned(lPresenter[lSetting]));
         Check.IsFalse(lPresenter[lSetting].BooleanValue);
         var lOtherSetting := if lSetting = "presentationTimer" then "slideTimer" else "presentationTimer";
         Check.IsFalse(assigned(lPresenter[lOtherSetting]));
-        Check.IsFalse(assigned(lDeck.Render("/tmp", "/tmp", false)[lSetting]));
+        Check.IsFalse(assigned(lDeck.Render(TempRoot, TempRoot, false)[lSetting]));
       end;
     end;
 
@@ -310,12 +371,12 @@ type
       Check.AreEqual(2, lDraft.Count);
       Check.IsTrue(lDraft.Revision <> lDeck.Revision);
       Check.AreEqual("Three", (lDraft.Outline[0] as JsonObject)["title"].StringValue);
-      var lFirst := (lDraft.Render("/tmp", "/tmp", true)["slides"] as JsonArray)[0] as JsonObject;
+      var lFirst := (lDraft.Render(TempRoot, TempRoot, true)["slides"] as JsonArray)[0] as JsonObject;
       Check.AreEqual("cover", lFirst["layout"].StringValue);
       Check.IsTrue(lFirst["notes"].StringValue.Contains("Timing cue"));
       var lCleared := new SlideDeck(lDraft.Apply(JsonArray.TryFromString(
         '[{"op":"update","slide":1,"frontMatter":{"layout":null}}]')));
-      var lClearedFirst := (lCleared.Render("/tmp", "/tmp", false)["slides"] as JsonArray)[0] as JsonObject;
+      var lClearedFirst := (lCleared.Render(TempRoot, TempRoot, false)["slides"] as JsonArray)[0] as JsonObject;
       Check.AreEqual("default", lClearedFirst["layout"].StringValue);
     end;
 
@@ -324,7 +385,7 @@ type
       var lDeck := new SlideDeck("# First" + #10#10 + "<!-- private -->");
       var lEdited := new SlideDeck(lDeck.Apply(JsonArray.TryFromString(
         '[{"op":"update","slide":1,"markdown":"# Revised"}]')));
-      Check.IsTrue(((lEdited.Render("/tmp", "/tmp", true)["slides"] as JsonArray)[0] as JsonObject)["notes"].StringValue.Contains("private"));
+      Check.IsTrue(((lEdited.Render(TempRoot, TempRoot, true)["slides"] as JsonArray)[0] as JsonObject)["notes"].StringValue.Contains("private"));
       try
         lDeck.Apply(JsonArray.TryFromString('[{"op":"delete","slide":1},{"op":"move","slide":2,"to":1}]'));
         Check.IsTrue(false);
@@ -341,16 +402,18 @@ type
 
     method ResolvesAliasesForNewFiles;
     begin
-      var lFolderName := NSUUID.UUID.UUIDString as not nullable String;
-      var lFolder := Path.Combine("/private/tmp", lFolderName);
-      Folder.Create(lFolder, true);
+      var lRoot := SlideFiles.CanonicalPath(Path.Combine(TempRoot, Guid.NewGuid.ToString));
+      Folder.Create(lRoot);
       try
-        var lRelative := Path.Combine(lFolderName, "new.slides");
-        var lCanonical := SlideFiles.CanonicalPath(Path.Combine("/private/tmp", lRelative));
-        Check.AreEqual(lCanonical, SlideFiles.CanonicalPath(Path.Combine("/tmp", lRelative)));
-        Check.IsTrue(SlideFiles.IsWithin(SlideFiles.CanonicalPath(lFolder), lCanonical));
+        var lFolder := Path.Combine(lRoot, 'real');
+        Folder.Create(lFolder);
+        var lAlias := Path.Combine(lRoot, 'alias');
+        MakeLink(lAlias, lFolder, true);
+        var lCanonical := SlideFiles.CanonicalPath(Path.Combine(lFolder, 'new.slides'));
+        Check.AreEqual(lCanonical, SlideFiles.CanonicalPath(Path.Combine(lAlias, 'new.slides')));
+        Check.IsTrue(SlideFiles.IsWithin(lFolder, lCanonical));
       finally
-        Folder.Delete(lFolder);
+        Folder.Delete(lRoot);
       end;
     end;
 
@@ -364,9 +427,19 @@ type
       Check.AreEqual("pap, nl", lDeck.TranslationLanguages);
     end;
 
+    method BasicGridRequiresTwoToFourDistinctConfiguredLanguages;
+    begin
+      for each lSplit in ["", "en", "en, EN", "en,de,nl,fr,es"] do begin
+        var lDeck := new SlideDeck("---" + #10 + "split: " + lSplit + #10 + "---" + #10 + "# One");
+        Check.AreEqual(0, lDeck.AudienceGridLanguages.Count);
+      end;
+      var lDeck := new SlideDeck("---" + #10 + "split: DE, en, de, nl" + #10 + "---" + #10 + "# One");
+      Check.AreEqual("de,en,nl", lDeck.AudienceGridLanguages.JoinedString(","));
+    end;
+
     method HostsIndependentPreviewsAndRestarts;
     begin
-      var lRoot := SlideFiles.CanonicalPath(Path.Combine(NSTemporaryDirectory as String, NSUUID.UUID.UUIDString as String));
+      var lRoot := SlideFiles.CanonicalPath(Path.Combine(TempRoot, Guid.NewGuid.ToString));
       Folder.Create(lRoot, true);
       var lHost := new SlideHost(lRoot, lRoot);
       try
@@ -393,6 +466,27 @@ type
         var lSpanish := JsonObject.FromString(Http.GetString(Url.UrlWithString(lFirst.URL + "deck?pane=1&language=es")));
         Check.AreEqual("original", lSpanish["language"]:StringValue);
         Check.IsFalse(length(lSpanish["captionLanguage"]:StringValue) > 0);
+        var lPresenterURL := Url.UrlWithString(lFirst.URL + "deck?presenter=1");
+        var lPresenter := JsonObject.FromString(Http.GetString(lPresenterURL));
+        Check.AreEqual(3, lPresenter["gridLanguages"].Count);
+        Check.AreEqual("en", lPresenter["gridLanguages"][0].StringValue);
+        Check.AreEqual("de", lPresenter["gridLanguages"][1].StringValue);
+        Check.AreEqual("nl", lPresenter["gridLanguages"][2].StringValue);
+        Check.IsFalse(lPresenter["hasCaptionControls"].BooleanValue);
+        lHost.OpenCaptionControls := (root, path) -> begin end;
+        var lEnabled := JsonObject.FromString(Http.GetString(lPresenterURL));
+        Check.IsTrue(lEnabled["hasCaptionControls"].BooleanValue);
+        Check.IsTrue(lEnabled["revision"].StringValue <> lPresenter["revision"].StringValue);
+        SlideFiles.CreateNew(Path.Combine(lRoot, "one-es.slides"), "# Uno");
+        Check.AreEqual(4, JsonObject.FromString(Http.GetString(lPresenterURL))["gridLanguages"].Count);
+        File.Delete(Path.Combine(lRoot, "one-es.slides"));
+        Check.AreEqual(3, JsonObject.FromString(Http.GetString(lPresenterURL))["gridLanguages"].Count);
+        lHost.DiscoverAudienceEditions := true;
+        SlideFiles.CreateNew(Path.Combine(lRoot, "one-it.slides"), "# Uno");
+        SlideFiles.CreateNew(Path.Combine(lRoot, "one-ja.slides"), "# One" + #10#10 + "---" + #10#10 + "# Two");
+        var lBasic := JsonObject.FromString(Http.GetString(lPresenterURL));
+        Check.AreEqual("de,it,nl", (lBasic["languages"] as JsonArray).Select(t -> t.StringValue).JoinedString(","));
+        Check.AreEqual("it", JsonObject.FromString(Http.GetString(Url.UrlWithString(lFirst.URL + "deck?language=it")))["language"].StringValue);
         var lPort := lHost.Port;
         var lSecond := lHost.OpenDeck(lRoot, lTwo);
         Check.IsTrue(lPort > 0);
@@ -429,7 +523,7 @@ type
 
     method ExportsLocalAssetsWithoutStartingTheHost;
     begin
-      var lRoot := SlideFiles.CanonicalPath(Path.Combine(NSTemporaryDirectory as String, NSUUID.UUID.UUIDString as String));
+      var lRoot := SlideFiles.CanonicalPath(Path.Combine(TempRoot, Guid.NewGuid.ToString));
       Folder.Create(lRoot, true);
       try
         SlideFiles.CreateNew(Path.Combine(lRoot, "presenter.html"),
@@ -484,7 +578,7 @@ type
 
     method RendersSharedThemeAndTracksStylesheetAndArtworkChanges;
     begin
-      var lRoot := SlideFiles.CanonicalPath(Path.Combine(NSTemporaryDirectory as String, NSUUID.UUID.UUIDString as String));
+      var lRoot := SlideFiles.CanonicalPath(Path.Combine(TempRoot, Guid.NewGuid.ToString));
       var lPackage := Path.Combine(lRoot, "Studio.slides-theme");
       var lFolder := Path.Combine(lRoot, "decks");
       Folder.Create(lPackage, true);
@@ -530,7 +624,7 @@ type
 
     method ResolvesStyleArtWithinTheWorkspace;
     begin
-      var lRoot := SlideFiles.CanonicalPath(Path.Combine(NSTemporaryDirectory as String, NSUUID.UUID.UUIDString as String));
+      var lRoot := SlideFiles.CanonicalPath(Path.Combine(TempRoot, Guid.NewGuid.ToString));
       var lStyles := Path.Combine(lRoot, "styles");
       var lDeckFolder := Path.Combine(lRoot, "decks");
       Folder.Create(lStyles, true);

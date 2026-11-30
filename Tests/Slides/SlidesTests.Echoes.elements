@@ -1,0 +1,30 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003" DefaultTargets="Build">
+  <PropertyGroup>
+    <ProjectGuid>{B6B03901-48A7-4ED8-9649-F0522A8D7688}</ProjectGuid>
+    <AssemblyName>SlidesTests.Echoes</AssemblyName>
+    <OutputType>Executable</OutputType>
+    <TargetFramework>.NETCore10.0</TargetFramework>
+    <DefaultUses>RemObjects.Elements.RTL;System.Linq;System.Net</DefaultUses>
+    <OutputPath>Bin\$(Configuration)\Echoes</OutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Elements">
+      <Private>True</Private>
+    </Reference>
+    <Reference Include="Echoes">
+      <Private>True</Private>
+    </Reference>
+    <Reference Include="RemObjects.Elements.EUnit">
+      <Private>True</Private>
+    </Reference>
+    <ProjectReference Include="..\..\Source\Elements.Slides\Elements.Slides.elements">
+      <Project>{686B560B-6594-4689-A42B-3153BBE57547}</Project>
+      <ProjectFile>..\..\Source\Elements.Slides\Elements.Slides.elements</ProjectFile>
+      <TargetName>Echoes.Standard</TargetName>
+      <Private>True</Private>
+      <HintPath>..\..\Source\Elements.Slides\Bin\$(Configuration)\Echoes\ElementsSlides.dll</HintPath>
+    </ProjectReference>
+    <Compile Include="SlidesTests.pas" />
+  </ItemGroup>
+  <Import Project="$(MSBuildExtensionsPath)\RemObjects Software\Elements\RemObjects.Elements.Echoes.targets" />
+</Project>

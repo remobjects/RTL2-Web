@@ -19,6 +19,7 @@
     <ProjectReference Include="..\..\Source\Elements.Slides\Elements.Slides.elements">
       <Project>{686B560B-6594-4689-A42B-3153BBE57547}</Project>
       <ProjectFile>..\..\Source\Elements.Slides\Elements.Slides.elements</ProjectFile>
+      <TargetName>Toffee.macOS</TargetName>
     </ProjectReference>
     <Compile Include="SlidesTests.pas" />
   </ItemGroup>

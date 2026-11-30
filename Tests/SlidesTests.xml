@@ -6,5 +6,11 @@
       <Parameters>/run:./Slides/SlidesTests.elements /root:./Slides</Parameters>
       <MaxTime>600</MaxTime>
     </Module>
+    <Module>
+      <Name>Elements.Slides.Echoes</Name>
+      <Runner>EUnitRunner</Runner>
+      <Parameters>/run:./Slides/SlidesTests.Echoes.elements /root:./Slides</Parameters>
+      <MaxTime>600</MaxTime>
+    </Module>
   </Modules>
 </Afterhours>
