@@ -171,10 +171,10 @@ type
       fFactory := aFactory;
     end;
 
-    method Close; override;
+    method close; override;
     begin
       try
-        inherited Close;
+        inherited close;
       finally
         var lFactory := fFactory;
         fFactory := nil;

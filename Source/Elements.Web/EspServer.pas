@@ -597,7 +597,7 @@ type
             continue;
           if (lPart = ".") or (lPart = "..") then
             exit;
-          lFileName := Path.Combine(lFileName, lPart);
+          lFileName := Path.Combine(lFileName, lPart) as not nullable;
         end;
         if lFileName.FileExists then
           exit LeaseFile(lFileName, lFactory);
@@ -809,7 +809,7 @@ type
           </section>
           """);
       end;
-      result := lResult.ToString;
+      result := lResult.ToString as not nullable;
     end;
 
     method RenderCompilerSource(aDiagnostic: not nullable WebCompilerDiagnostic): not nullable String;
@@ -840,7 +840,7 @@ type
           var lClass := if i = aDiagnostic.Line then "source-line source-error" else "source-line";
           lResult.Append($"<span class=""{lClass}""><span class=""line-number"">{i}</span>{HtmlLandingPage.EscapeHtml(lLine)}</span>");
         end;
-        result := lResult.ToString;
+        result := lResult.ToString as not nullable;
       except
         // Unreadable source must never replace the compiler diagnostic.
         result := "";
@@ -1119,7 +1119,7 @@ type
           exit;
         if not assigned(lFirstPart) then
           lFirstPart := lPart;
-        lFileName := Path.Combine(lFileName, lPart);
+        lFileName := Path.Combine(lFileName, lPart) as not nullable;
       end;
 
       if caseInsensitive(lFirstPart) in ["bin", "app_code", "app_private", "app_data", ".esp"] then
@@ -1393,6 +1393,7 @@ type
     property PhysicalBinFolder: nullable String read nil; virtual;
     property PublicationRevision: nullable String read nil; virtual;
     property Lifetime: not nullable WebApplicationLifetime read fLifetime; virtual;
+
     method Acquire; virtual;
     begin
       locking fLifecycleMonitor do begin
@@ -1401,7 +1402,9 @@ type
         inc(fRequests);
       end;
     end;
+
     method Seal; virtual; empty;
+
     method Release; virtual;
     begin
       var lEnd := false;
@@ -1480,6 +1483,7 @@ type
                          FindClassForPath(aPath+".asmx"),
                          FindClassForPath(aPath));
     end;
+
   private
 
     fStaticFiles: nullable WebStaticFiles;
@@ -1493,7 +1497,7 @@ type
           fStaticFiles := new WebStaticFiles(aRoot, self);
     end;
 
-    fLifetime := new WebApplicationLifetime;
+    fLifetime := new WebApplicationLifetime as not nullable;
     fLifecycleMonitor := new Monitor;
     fRequests: Integer;
     fRetired: Boolean;
