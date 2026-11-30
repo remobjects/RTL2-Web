@@ -5,6 +5,8 @@ Project("{656346d9-4656-40da-a068-22d5425d4639}") = "Elements.Markdown", "Elemen
 EndProject
 Project("{656346d9-4656-40da-a068-22d5425d4639}") = "Elements.Markdown.Tests.Echoes", "..\Tests\Elements.Markdown.Tests.Echoes.elements", "{cd279619-7b1a-4b79-b20d-0cf2b5b89062}"
 EndProject
+Project("{656346d9-4656-40da-a068-22d5425d4639}") = "Elements.Slides", "Elements.Slides\Elements.Slides.elements", "{686b560b-6594-4689-a42b-3153bbe57547}"
+EndProject
 Project("{656346d9-4656-40da-a068-22d5425d4639}") = "Elements.Web", "Elements.Web\Elements.Web.elements", "{19eb550e-1850-4b96-9677-07b444595c7b}"
 EndProject
 Project("{656346d9-4656-40da-a068-22d5425d4639}") = "Elements.Web.Tests", "..\Tests\Elements.Web.Tests.elements", "{74555101-2da0-46b1-9186-20c6f1f237d8}"
@@ -25,6 +27,10 @@ Global
 		{cd279619-7b1a-4b79-b20d-0cf2b5b89062}.Debug|AnyCPU.Build.0 = Debug|AnyCPU
 		{cd279619-7b1a-4b79-b20d-0cf2b5b89062}.Release|AnyCPU.ActiveCfg = Release|AnyCPU
 		{cd279619-7b1a-4b79-b20d-0cf2b5b89062}.Release|AnyCPU.Build.0 = Release|AnyCPU
+		{686b560b-6594-4689-a42b-3153bbe57547}.Debug|AnyCPU.ActiveCfg = Debug|AnyCPU
+		{686b560b-6594-4689-a42b-3153bbe57547}.Debug|AnyCPU.Build.0 = Debug|AnyCPU
+		{686b560b-6594-4689-a42b-3153bbe57547}.Release|AnyCPU.ActiveCfg = Release|AnyCPU
+		{686b560b-6594-4689-a42b-3153bbe57547}.Release|AnyCPU.Build.0 = Release|AnyCPU
 		{19eb550e-1850-4b96-9677-07b444595c7b}.Debug|AnyCPU.ActiveCfg = Debug|AnyCPU
 		{19eb550e-1850-4b96-9677-07b444595c7b}.Debug|AnyCPU.Build.0 = Debug|AnyCPU
 		{19eb550e-1850-4b96-9677-07b444595c7b}.Release|AnyCPU.ActiveCfg = Release|AnyCPU
@@ -42,7 +48,7 @@ Global
 		HideSolutionNode = FALSE
 	EndGlobalSection
 	GlobalSection(RemObjectsSolutionTree) = preSolution
-		ProjectOrder = 2fa119a2-30cd-4c3f-8953-d1186b4957c8;cd279619-7b1a-4b79-b20d-0cf2b5b89062;19eb550e-1850-4b96-9677-07b444595c7b;74555101-2da0-46b1-9186-20c6f1f237d8;aab7f2c7-6f61-41af-bfd1-39988c8d32f4
-		RootOrder = 2fa119a2-30cd-4c3f-8953-d1186b4957c8;cd279619-7b1a-4b79-b20d-0cf2b5b89062;19eb550e-1850-4b96-9677-07b444595c7b;74555101-2da0-46b1-9186-20c6f1f237d8;aab7f2c7-6f61-41af-bfd1-39988c8d32f4
+		ProjectOrder = 2fa119a2-30cd-4c3f-8953-d1186b4957c8;cd279619-7b1a-4b79-b20d-0cf2b5b89062;19eb550e-1850-4b96-9677-07b444595c7b;74555101-2da0-46b1-9186-20c6f1f237d8;aab7f2c7-6f61-41af-bfd1-39988c8d32f4;686b560b-6594-4689-a42b-3153bbe57547
+		RootOrder = 2fa119a2-30cd-4c3f-8953-d1186b4957c8;cd279619-7b1a-4b79-b20d-0cf2b5b89062;19eb550e-1850-4b96-9677-07b444595c7b;74555101-2da0-46b1-9186-20c6f1f237d8;aab7f2c7-6f61-41af-bfd1-39988c8d32f4;686b560b-6594-4689-a42b-3153bbe57547
 	EndGlobalSection
 EndGlobal
