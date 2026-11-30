@@ -809,8 +809,9 @@ window.addEventListener('keydown', event => {
 });
 if (exportedDeck) {
   loadDeck(JSON.parse(exportedDeck.textContent));
-  window.campfireRecordingFrame = async (number, reveal) => {
+  window.campfireRecordingFrame = async (number, reveal, exact = false) => {
     show(number, reveal);
+    if (exact && (current !== number || step !== reveal)) throw new RangeError("Reveal step is outside this slide.");
     await renderStep.ready;
     await document.fonts.ready;
     await Promise.all(Array.from(slide.querySelectorAll('img'), img => img.decode().catch(() => {})));

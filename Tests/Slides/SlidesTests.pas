@@ -140,6 +140,9 @@ type
         "", "<small>Notice</small>"].JoinedString(#10) as not nullable);
       Check.AreEqual(4, lDeck.Count);
       Check.AreEqual(4, lDeck.Outline.Count);
+      Check.AreEqual(3, lDeck.AuthoredSlideForSourceLine(9));
+      Check.AreEqual(4, lDeck.AuthoredSlideForSourceLine(11));
+      Check.AreEqual("true", lDeck.ReadSlide(3)["frontMatter"]["hide"].StringValue);
       Check.AreEqual(1, lDeck.SlideNumberForSourceLine(0));
       Check.AreEqual(1, lDeck.SlideNumberForSourceLine(9));
       Check.AreEqual(2, lDeck.SlideNumberForSourceLine(11));
@@ -148,6 +151,15 @@ type
       Check.IsTrue(lSlides[0]["html"].StringValue.Contains("Visible"));
       Check.IsTrue(lSlides[1]["html"].StringValue.Contains("<small>Notice</small>"));
       Check.AreEqual(0, new SlideDeck("---"+#10+"hide: true"+#10+"---"+#10+"# Hidden").SlideNumberForSourceLine(3));
+    end;
+
+    method ReadsMarkdownAndTrailingSpeakerNotesSeparately;
+    begin
+      var lDeck := new SlideDeck(["# First", "", "<!--", "Keep this detail for the speaker.", "-->", "  ", "---", "# Next"].JoinedString(#13#10) as not nullable);
+      var lFirst := lDeck.ReadSlide(1);
+      Check.AreEqual("# First", lFirst["markdown"].StringValue);
+      Check.AreEqual("Keep this detail for the speaker.", lFirst["notes"].StringValue);
+      Check.AreEqual("", lDeck.ReadSlide(2)["notes"].StringValue);
     end;
 
     method RendersSignedHorizontalRowsInPrecomputedOrder;

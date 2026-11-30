@@ -506,6 +506,31 @@ type
       exit true;
     end;
 
+    method AuthoredSlideForSourceLine(aLine: Integer): Integer;
+    begin
+      for each lSlide in fSlides do begin
+        if (result > 0) and (aLine < lSlide.StartLine) then
+          break;
+        inc(result);
+      end;
+    end;
+
+    method ReadSlide(aNumber: Integer): not nullable JsonObject;
+    begin
+      if (aNumber < 1) or (aNumber > Count) then
+        raise new Exception("Slide number is outside this deck.");
+      var lSlide := fSlides[aNumber - 1];
+      var lNotes := NotesIndex(lSlide.Source);
+      result := new JsonObject;
+      result["slide"] := aNumber;
+      result["markdown"] := if lNotes < 0 then lSlide.Source else lSlide.Source.Substring(0, lNotes).TrimEnd;
+      result["notes"] := if lNotes < 0 then "" else lSlide.Source.Substring(lNotes + 4, lSlide.Source.TrimEnd.Length - lNotes - 7).Trim;
+      var lMetadata := new JsonObject;
+      for each lEntry in lSlide.Metadata do
+        lMetadata[lEntry.Key] := lEntry.Value;
+      result["frontMatter"] := lMetadata;
+    end;
+
     method Outline: not nullable JsonArray;
     begin
       result := new JsonArray;
