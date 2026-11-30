@@ -4,15 +4,31 @@
     <ProjectGuid>{686B560B-6594-4689-A42B-3153BBE57547}</ProjectGuid>
     <AssemblyName>ElementsSlides</AssemblyName>
     <BinaryName>ElementsSlides</BinaryName>
-    <OutputType>StaticLibrary</OutputType>
+    <CrossPlatform>True</CrossPlatform>
+    <Configuration Condition="'$(Configuration)' == ''">Release</Configuration>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+    <OutputPath>Bin\Debug</OutputPath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <OutputPath>Bin\Release</OutputPath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Target)' == 'Toffee.macOS'">
     <Mode>Toffee</Mode>
     <SDK>macOS</SDK>
+    <OutputType>StaticLibrary</OutputType>
     <DeploymentTargetVersion>26.0</DeploymentTargetVersion>
     <DefaultUses>Foundation;RemObjects.Elements.RTL</DefaultUses>
-    <OutputPath>Bin\$(Configuration)</OutputPath>
     <OutputPathUsesSDKNames>True</OutputPathUsesSDKNames>
   </PropertyGroup>
-  <ItemGroup>
+  <PropertyGroup Condition="'$(Target)' == 'Echoes.Standard'">
+    <Mode>Echoes</Mode>
+    <TargetFramework>.NETStandard2.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <DefaultUses>RemObjects.Elements.RTL;System.Linq;System.Net</DefaultUses>
+    <OutputPath>Bin\$(Configuration)\Echoes</OutputPath>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Target)' == 'Toffee.macOS'">
     <Reference Include="Foundation" />
     <Reference Include="libToffee">
       <HintPath>..\..\..\libToffee\Source\bin\Debug\macOS\libToffee.fx</HintPath>
@@ -26,6 +42,23 @@
     <Reference Include="libElementsMarkdown">
       <HintPath>..\Elements.Markdown\Bin\Debug\macOS\libElementsMarkdown.fx</HintPath>
     </Reference>
+    <Compile Include="SlideFiles.Cocoa.pas" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(Target)' == 'Echoes.Standard'">
+    <Reference Include="Elements"><Private>True</Private></Reference>
+    <Reference Include="Echoes"><Private>True</Private></Reference>
+    <NuGetReference Include="Newtonsoft.Json:13.0.4"><Private>True</Private></NuGetReference>
+    <Reference Include="RemObjects.InternetPack">
+      <Private>True</Private>
+      <HintPath>..\..\..\internetpack\Bin\$(Configuration)\Echoes\NETStandard2.0\RemObjects.InternetPack.dll</HintPath>
+    </Reference>
+    <Reference Include="Elements.Markdown">
+      <Private>True</Private>
+      <HintPath>..\Elements.Markdown\Bin\$(Configuration)\Elements.Markdown.dll</HintPath>
+    </Reference>
+    <Compile Include="SlideFiles.Echoes.pas" />
+  </ItemGroup>
+  <ItemGroup>
     <Compile Include="SlideDeck.pas" />
     <Compile Include="SlideChart.pas" />
     <Compile Include="SlideFiles.pas" />
@@ -33,5 +66,5 @@
     <Compile Include="SlideTheme.pas" />
     <Compile Include="SlideContent.pas" />
   </ItemGroup>
-  <Import Project="$(MSBuildExtensionsPath)\RemObjects Software\Elements\RemObjects.Elements.Toffee.targets" />
+  <Import Project="$(MSBuildExtensionsPath)\RemObjects Software\Elements\RemObjects.Elements.targets" />
 </Project>

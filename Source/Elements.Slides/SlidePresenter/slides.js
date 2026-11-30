@@ -29,14 +29,15 @@ function updateSplit(languages) {
   }
   document.body.append(grid);
 }
-const toolbar = presenter && window.webkit?.messageHandlers?.slidesToolbar;
+const toolbar = presenter && (window.webkit?.messageHandlers?.slidesToolbar || window.chrome?.webview);
 let lastToolbarState;
+let gridLanguages = [];
 function updateNativeToolbar() {
   if (!toolbar) return;
   const state = JSON.stringify({
     slide: current, step, position: position.value, previous: !previous.disabled, next: !next.disabled,
-    nextTitle: next.title, language: languageSelect.value,
-    languages: languageSelect.hidden ? [] : Array.from(languageSelect.options, option => ({
+    nextTitle: next.title, language: languageSelect.value, gridLanguages,
+    languages: Array.from(languageSelect.options, option => ({
       code: option.value, title: option.textContent
     }))
   });
@@ -493,16 +494,13 @@ function languageLabel(tag) {
 
 async function updateLanguages(value) {
   availableLanguages = undefined;
-  if (!value.languages?.length) {
-    languageSelect.hidden = true;
-    availableLanguages = ['original'];
-    syncLanguageSelect();
-    return;
-  }
+  const requestedGrid = value.gridLanguages || [];
+  const source = value.sourceLanguage?.trim().toLowerCase();
+  const variants = new Set([...(value.languages || []), ...requestedGrid.filter(tag => tag !== source)]);
   const counts = value.slides.map(revealCount);
-  const available = await Promise.all(value.languages.map(async tag => {
+  const available = await Promise.all(Array.from(variants, async tag => {
     try {
-      const variant = await (await request('?language=' + encodeURIComponent(tag))).json();
+      const variant = await (await request('?pane=1&language=' + encodeURIComponent(tag))).json();
       return variant.language === tag && variant.slides.length === counts.length &&
         variant.slides.every((page, index) => revealCount(page) === counts[index]) ? tag : null;
     } catch {
@@ -510,7 +508,9 @@ async function updateLanguages(value) {
     }
   }));
   if (deck !== value) return;
-  const translations = available.filter(Boolean);
+  const compatible = new Set(available.filter(Boolean));
+  gridLanguages = requestedGrid.filter(tag => tag === source || compatible.has(tag));
+  const translations = (value.languages || []).filter(tag => compatible.has(tag));
   availableLanguages = ['original', ...translations];
   languageSelect.replaceChildren(new Option(languageLabel(value.sourceLanguage), 'original'),
     ...translations.map(tag => new Option(languageLabel(tag), tag)));

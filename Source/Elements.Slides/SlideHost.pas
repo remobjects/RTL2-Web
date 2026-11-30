@@ -15,7 +15,7 @@ type
     begin
       Root := aRoot;
       Path := aPath;
-      ID := NSUUID.UUID.UUIDString as not nullable String;
+      ID := Guid.NewGuid.ToString as not nullable String;
       URL := aOrigin + "/d/" + ID + "/";
     end;
   public
@@ -112,7 +112,7 @@ type
     end;
 
     method ReadTranslations(aPreview: not nullable SlidePreview; aPath: not nullable String;
-      aDeck: not nullable SlideDeck; aIncludeSplit: Boolean := false): not nullable Dictionary<String, SlideDeck>;
+      aDeck: not nullable SlideDeck; aIncludeSplit: Boolean := false; aCurrentLanguage: nullable String := nil): not nullable Dictionary<String, SlideDeck>;
     begin
       result := new Dictionary<String, SlideDeck>;
       if (aDeck.Count = 0) or (aDeck.Diagnostics.Count > 0) then
@@ -120,6 +120,15 @@ type
       var lFolder := Path.GetParentDirectory(aPath) as not nullable;
       var lStem := aPath.LastPathComponentWithoutExtension;
       var lEntries := new List<String>(coalesce(aDeck.TranslationLanguages, "").Split(','));
+      if DiscoverAudienceEditions then begin
+        var lPrefix := lStem + "-";
+        for each lSibling in Folder.GetFilesAndFolders(lFolder) do begin
+          var lName := lSibling.LastPathComponentWithoutExtension;
+          if lSibling.EndsWith(".slides", true) and lName.StartsWith(lPrefix, true) then
+            lEntries.Add(lName.Substring(lPrefix.Length));
+        end;
+      end;
+      if assigned(aCurrentLanguage) and (aCurrentLanguage <> "original") then lEntries.Add(aCurrentLanguage);
       if aIncludeSplit then
         for each lCode in aDeck.SplitLanguages do lEntries.Add(lCode);
       for each lEntry in lEntries do begin
@@ -173,12 +182,11 @@ type
       end;
       var lOriginal := new SlideDeck(File.ReadText(SlideFiles.DeckSource(lDeckPath)) as not nullable);
       var lPane := assigned(lQuery) and (lQuery["pane"] = "1");
-      var lTranslations := ReadTranslations(aPreview, lDeckPath, lOriginal, lPane);
       var lPresenter := assigned(lQuery) and (lQuery["presenter"] = "1");
-      var lLanguage := if lPresenter then "original" else if assigned(lQuery) then lQuery["language"] else nil;
-      if not assigned(lLanguage) then
-        locking aPreview do
-          lLanguage := aPreview.State["language"]:StringValue;
+      var lCurrentLanguage: nullable String;
+      locking aPreview do lCurrentLanguage := aPreview.State["language"]:StringValue;
+      var lTranslations := ReadTranslations(aPreview, lDeckPath, lOriginal, lPane or lPresenter, lCurrentLanguage);
+      var lLanguage := if lPresenter then "original" else if assigned(lQuery) then coalesce(lQuery["language"], lCurrentLanguage) else lCurrentLanguage;
       var lDeck := if assigned(lLanguage) then lTranslations[lLanguage] else nil;
       if not assigned(lDeck) then begin
         lDeck := lOriginal;
@@ -189,21 +197,30 @@ type
         lOriginal.StyleReference, SlideFiles.DeckFolder(lDeckPath));
       if lPane and assigned(lQuery["language"]) then
         lRendered["captionLanguage"] := PaneCaptionLanguage(lQuery["language"], lOriginal, lTranslations);
-      if lPresenter then lRendered["hasCaptionControls"] := assigned(OpenCaptionControls);
-      if assigned(lOriginal.TranslationLanguages) or lPane then begin
+      if lPresenter or DiscoverAudienceEditions or assigned(lOriginal.TranslationLanguages) or lPane or (lLanguage <> "original") then begin
         var lRevision := new StringBuilder;
         lRevision.Append(lRendered["revision"].StringValue).Append(lOriginal.Revision).Append(lLanguage);
         var lLanguages := new JsonArray;
+        var lDeclared := coalesce(lOriginal.TranslationLanguages, "").ToLowerInvariant.Split(',').Select(t -> t.Trim).ToList;
         for each lTag in lTranslations.Keys.OrderBy(aTag -> aTag) do begin
-          lLanguages.Add(lTag);
+          if DiscoverAudienceEditions or not lPresenter or lDeclared.Contains(lTag) or (lTag = lCurrentLanguage) then lLanguages.Add(lTag);
           lRevision.Append(lTag).Append(lTranslations[lTag].Revision);
         end;
-        lRendered["revision"] := SlideFiles.Revision(lRevision.ToString as not nullable);
         lRendered["language"] := lLanguage as not nullable;
         if lPresenter then begin
+          var lGrid := new JsonArray;
+          var lSource := lOriginal.Language:Trim:ToLowerInvariant;
+          for each lTag in lOriginal.AudienceGridLanguages do
+            if (lTag = lSource) or lTranslations.ContainsKey(lTag) then lGrid.Add(lTag);
+          lRendered["gridLanguages"] := lGrid;
+          var lCaptions := assigned(OpenCaptionControls);
+          lRendered["hasCaptionControls"] := lCaptions;
+          lRevision.Append(if lCaptions then "captions-on" else "captions-off");
+          lRevision.Append(lLanguages.ToJsonString);
           lRendered["languages"] := lLanguages;
           lRendered["sourceLanguage"] := coalesce(lOriginal.Language, "") as not nullable;
         end;
+        lRendered["revision"] := SlideFiles.Revision(lRevision.ToString as not nullable);
       end;
       if assigned(lQuery) and (lQuery["revision"] = "1") then
         WriteText(aResponse, lRendered["revision"].StringValue as not nullable)
@@ -232,8 +249,9 @@ type
             exit;
           end;
           if lQuery["captions"] = "open" then begin
-            if assigned(OpenCaptionControls) then begin
-              OpenCaptionControls(aPreview.Root, aPreview.Path);
+            var lOpen := OpenCaptionControls;
+            if assigned(lOpen) then begin
+              lOpen(aPreview.Root, aPreview.Path);
               WriteText(aResponse, "");
             end
             else WriteText(aResponse, "Caption controls are unavailable.", "text/plain; charset=utf-8", 404);
@@ -249,7 +267,7 @@ type
                 exit;
               end;
               var lOriginal := new SlideDeck(File.ReadText(SlideFiles.DeckSource(lPath)) as not nullable);
-              if not ReadTranslations(aPreview, lPath, lOriginal).ContainsKey(lLanguage) then begin
+              if not ReadTranslations(aPreview, lPath, lOriginal, false, aPreview.State["language"]:StringValue).ContainsKey(lLanguage) then begin
                 WriteText(aResponse, "Translation unavailable.", "text/plain; charset=utf-8", 400);
                 exit;
               end;
@@ -345,6 +363,7 @@ type
       fPort := aPort;
     end;
 
+    property DiscoverAudienceEditions: Boolean;
     property OpenCaptionControls: nullable block(aRoot: not nullable String; aPath: not nullable String);
     property Port: Integer read coalesce(fServer:Port, 0);
 
@@ -395,7 +414,7 @@ type
         if lSlide["includeError"]:BooleanValue = true then
           raise new Exception("Could not export slide " + (i + 1).ToString + ": a code snippet is unavailable.");
 
-      var lNonce := NSUUID.UUID.UUIDString as not nullable String;
+      var lNonce := Guid.NewGuid.ToString as not nullable String;
       var lTemplate := File.ReadText(Path.Combine(fResources, "presenter.html")) as not nullable;
       var lStyle := File.ReadText(Path.Combine(fResources, "slides.css")) as not nullable;
       for each lName in ["background-light.png", "background-dark.png"] do

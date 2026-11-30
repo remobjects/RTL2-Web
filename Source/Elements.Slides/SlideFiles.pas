@@ -1,16 +1,10 @@
-namespace RemObjects.Elements.Slides;
-
-[System.Runtime.InteropServices.DllImport('/usr/lib/system/libcommonCrypto.dylib')]
-method CC_SHA256(aBytes: array of Byte; aLength: UInt32; aDigest: array of Byte): IntPtr; external;
-
-[System.Runtime.InteropServices.DllImport('/usr/lib/libSystem.B.dylib')]
-method renamex_np(aOld, aNew: ^AnsiChar; aFlags: UInt32): Integer; external;
+﻿namespace RemObjects.Elements.Slides;
 
 type
   SlideDocumentWrite = assembly block;
   SlideAssetEncoder = public block(aPath: not nullable String; aType: not nullable String): not nullable String;
 
-  SlideFiles = public static class
+  SlideFiles = public static partial class
   public
 
     class method CanonicalPath(aPath: not nullable String): not nullable String;
@@ -22,27 +16,29 @@ type
         if not assigned(lParent) or (lParent = lPath) then
           raise new Exception("Could not resolve slide path: " + aPath);
         lMissing.Push(lPath.LastPathComponent as not nullable);
-        lPath := lParent;
+        lPath := lParent as not nullable ;
       end;
       // Resolve an existing ancestor first so missing files use the same
       // spelling as the workspace, including macOS aliases such as /tmp.
-      lPath := (lPath as NSString).stringByResolvingSymlinksInPath as not nullable String;
+      lPath := PhysicalPath(lPath);
       while lMissing.Count > 0 do
-        lPath := Path.Combine(lPath, lMissing.Pop);
+        lPath := Path.Combine(lPath, lMissing.Pop) as not nullable;
       exit lPath;
     end;
 
     class method IsWithin(aRoot: not nullable String; aPath: not nullable String): Boolean;
     begin
-      exit aPath.StartsWith(aRoot.TrimEnd('/') + "/");
+      exit aPath.StartsWith(aRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar);
     end;
 
     // The public document URL stays the same for a Markdown file and a package.
     class method DeckSource(aPath: not nullable String): not nullable String;
     begin
-      if not aPath.EndsWith(".slides", true) or not Folder.Exists(aPath) then exit aPath;
+      if not aPath.EndsWith(".slides", true) then exit aPath;
+      if not File.Exists(aPath) and not Folder.Exists(aPath) then RecoverBundle(aPath);
+      if not Folder.Exists(aPath) then exit aPath;
       var lSource := Path.Combine(aPath, "slides.md");
-      if not File.Exists(lSource) or (CanonicalPath(lSource) <> Path.Combine(CanonicalPath(aPath), "slides.md")) then
+      if not IsRegularFile(lSource) then
         raise new Exception("The Slides package must contain a regular slides.md file.");
       exit lSource as not nullable;
     end;
@@ -70,29 +66,10 @@ type
         DeckSource(lPath);
         exit;
       end;
-      CoordinateWrite(lPath, NSFileCoordinatorWritingOptions.ForReplacing, () -> begin
+      CoordinateWrite(lPath, true, () -> begin
         if not DeckExists(lPath) then raise new Exception("The Slides document is missing or invalid.");
         if Folder.Exists(lPath) then exit;
-        var lStage := Path.Combine(Path.GetParentDirectory(lPath), ".slides-package-" + Guid.NewGuid.ToString);
-        Folder.Create(lStage);
-        try
-          var lManager := NSFileManager.defaultManager;
-          var lIOError: NSError := nil;
-          var lLegacy := Path.ChangeExtension(lPath, nil) + ".slides-performance";
-          if Folder.Exists(lLegacy) then begin
-            if (CanonicalPath(lLegacy) <> lLegacy) or not lManager.copyItemAtPath(lLegacy)
-                toPath(Path.Combine(lStage, "performance")) error(var lIOError) then
-              raise new Exception("Could not copy the existing narration into the package.");
-          end;
-          // Link the original inode so the conversion preserves encoding, metadata and in-place writes.
-          if not lManager.linkItemAtPath(lPath) toPath(Path.Combine(lStage, "slides.md")) error(var lIOError) then
-            raise new Exception(lIOError.localizedDescription);
-          // RENAME_SWAP publishes the complete directory and retains the original file until success.
-          if renamex_np(NSString(lStage).fileSystemRepresentation, NSString(lPath).fileSystemRepresentation, 2) <> 0 then
-            raise new Exception("The filesystem could not exchange the Slides file and its prepared package.");
-        finally
-          NSFileManager.defaultManager.removeItemAtPath(lStage) error(nil);
-        end;
+        PublishBundle(lPath);
       end);
     end;
 
@@ -100,7 +77,7 @@ type
     class method TryWriteSource(aPath, aExpected, aText: not nullable String): Boolean;
     begin
       var lSaved := false;
-      CoordinateWrite(aPath, NSFileCoordinatorWritingOptions(0), () -> begin
+      CoordinateWrite(aPath, false, () -> begin
         if CanonicalPath(aPath) <> aPath then raise new Exception("The document path changed.");
         var lSource := DeckSource(aPath);
         var lCurrent := File.ReadText(lSource);
@@ -111,23 +88,6 @@ type
         else lSaved := lCurrent = aText;
       end);
       exit lSaved;
-    end;
-
-    class method CoordinateWrite(aPath: not nullable String; aOptions: NSFileCoordinatorWritingOptions; aAction: not nullable SlideDocumentWrite); private;
-    begin
-      var lCoordinator := new NSFileCoordinator withFilePresenter(nil);
-      var lError: NSError := nil;
-      var lFailure: nullable String;
-      lCoordinator.coordinateWritingItemAtURL(NSURL.fileURLWithPath(aPath)) options(aOptions)
-        error(var lError) byAccessor(lUrl -> begin
-          try
-            aAction();
-          except
-            on E: Exception do lFailure := E.Message;
-          end;
-        end);
-      if assigned(lError) or assigned(lFailure) then
-        raise new Exception(coalesce(lFailure, lError:localizedDescription as String));
     end;
 
     class method ResourcePath(aFolder, aRelative: not nullable String): not nullable String;
@@ -190,14 +150,21 @@ type
 
     class method AssetUrl(aRoot: not nullable String; aFile: not nullable String): not nullable String;
     begin
-      var lEncoded: NSString := aFile.Substring(length(aRoot.TrimEnd('/')) + 1);
-      exit "deck?file=" + lEncoded.stringByAddingPercentEncodingWithAllowedCharacters(NSCharacterSet.alphanumericCharacterSet);
+      var lRelative := aFile.Substring(length(aRoot.TrimEnd(Path.DirectorySeparatorChar)) + 1).Replace(Path.DirectorySeparatorChar, '/');
+      var lUrl := new StringBuilder("deck?file=");
+      for each b in Encoding.UTF8.GetBytes(lRelative) do begin
+        var c := Char(b);
+        if c in ['a'..'z', 'A'..'Z', '0'..'9'] then
+          lUrl.Append(c)
+        else
+          lUrl.Append('%').Append("0123456789ABCDEF"[b shr 4]).Append("0123456789ABCDEF"[b and 15]);
+      end;
+      exit lUrl.ToString;
     end;
 
     class method RevisionBytes(aBytes: not nullable array of Byte): not nullable String;
     begin
-      var lDigest := new Byte[32];
-      CC_SHA256(aBytes, UInt32(length(aBytes)), lDigest);
+      var lDigest := Digest(aBytes);
       var lResult := new StringBuilder;
       for each lByte in lDigest do
         lResult.Append("0123456789abcdef"[lByte shr 4]).Append("0123456789abcdef"[lByte and 15]);
@@ -206,24 +173,13 @@ type
 
     class method CreateNew(aPath: not nullable String; aText: not nullable String);
     begin
-      Write(aPath, aText, NSDataWritingOptions.DataWritingWithoutOverwriting);
+      Write(aPath, aText, false);
     end;
 
     class method WriteAtomically(aPath: not nullable String; aText: not nullable String);
     begin
-      Write(aPath, aText, NSDataWritingOptions.DataWritingAtomic);
-    end;
-
-  private
-
-    class method Write(aPath: not nullable String; aText: not nullable String; aOptions: NSDataWritingOptions);
-    begin
-      var lData: NSData := new Binary(Encoding.UTF8.GetBytes(aText));
-      var lError: NSError := nil;
-      if not lData.writeToFile(aPath) options(aOptions) error(var lError) then
-        raise new Exception(coalesce(lError:localizedDescription as String, "Could not save " + aPath));
+      Write(aPath, aText, true);
     end;
 
   end;
-
 end.

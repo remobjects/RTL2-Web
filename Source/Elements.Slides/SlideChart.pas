@@ -3,6 +3,29 @@ namespace RemObjects.Elements.Slides;
 type
   SlideChart = assembly static class
   private
+    class method ParseLiteral(aText: not nullable String): nullable JsonNode;
+    begin
+      {$IF TOFFEE}
+      var lData := (aText as NSString).dataUsingEncoding(NSStringEncoding.UTF8StringEncoding);
+      var lValue := NSJSONSerialization.JSONObjectWithData(lData) options(NSJSONReadingOptions.JSON5Allowed) error(nil);
+      if not assigned(lValue) or not NSJSONSerialization.isValidJSONObject(lValue) then exit nil;
+      var lJson := NSJSONSerialization.dataWithJSONObject(lValue) options(0) error(nil);
+      if not assigned(lJson) then exit nil;
+      exit JsonNode.TryFromString(new NSString withData(lJson) encoding(NSStringEncoding.UTF8StringEncoding));
+      {$ELSE}
+      try
+        using lReader := new Newtonsoft.Json.JsonTextReader(new System.IO.StringReader(aText)) do begin
+          lReader.DateParseHandling := Newtonsoft.Json.DateParseHandling.None;
+          var lValue := Newtonsoft.Json.Linq.JToken.ReadFrom(lReader);
+          if lReader.Read then exit nil;
+          exit JsonNode.TryFromString(lValue.ToString(Newtonsoft.Json.Formatting.None));
+        end;
+      except
+        on Newtonsoft.Json.JsonException do exit nil;
+      end;
+      {$ENDIF}
+    end;
+
     class method Escape(aText: String): String;
     begin
       exit aText.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace('"', "&quot;");
@@ -53,12 +76,7 @@ type
       var lLiteral := lProps[if lBars then ":rows" else ":items"];
       if not assigned(lLiteral) then exit nil;
       // JSON5 admits the deck's single-quoted strings, bare keys and trailing commas.
-      var lData := (lLiteral as NSString).dataUsingEncoding(NSStringEncoding.UTF8StringEncoding);
-      var lArray := NSJSONSerialization.JSONObjectWithData(lData) options(NSJSONReadingOptions.JSON5Allowed) error(nil);
-      if not (lArray is NSArray) or not NSJSONSerialization.isValidJSONObject(lArray) then exit nil;
-      var lJson := NSJSONSerialization.dataWithJSONObject(lArray) options(0) error(nil);
-      if not assigned(lJson) then exit nil;
-      var lRows := JsonArray.TryFromString(new NSString withData(lJson) encoding(NSStringEncoding.UTF8StringEncoding));
+      var lRows := ParseLiteral(lLiteral) as nullable JsonArray;
       if not assigned(lRows) or (lRows.Count = 0) then exit nil;
       var lMax := 0.0;
       for each lItem in lRows do begin
@@ -80,14 +98,15 @@ type
         if lMax <= 0 then exit nil;
         var lScale := 100.0 / (lMax * 1.08);
         if lProps.ContainsKey(":band") then begin
-          var lBandData := (lProps[":band"] as NSString).dataUsingEncoding(NSStringEncoding.UTF8StringEncoding);
-          var lBand := NSJSONSerialization.JSONObjectWithData(lBandData) options(NSJSONReadingOptions.JSON5Allowed) error(nil) as nullable NSDictionary;
+          var lBand := ParseLiteral(lProps[":band"]) as nullable JsonObject;
           if not assigned(lBand) then exit nil;
-          var lFrom := lBand["from"] as nullable NSNumber;
-          var lTo := lBand["to"] as nullable NSNumber;
-          var lCaption := lBand["label"] as nullable NSString;
-          if not assigned(lFrom) or not assigned(lTo) or (lFrom.doubleValue < 0) or (lFrom.doubleValue > lTo.doubleValue) or (lTo.doubleValue * lScale > 100) then exit nil;
-          lGuides.Append('<div class="growth-band" style="left:' + Convert.ToString(lFrom.doubleValue * lScale) + '%;width:' + Convert.ToString((lTo.doubleValue-lFrom.doubleValue) * lScale) + '%"><span>' + Escape(coalesce(lCaption, "")) + '</span></div>');
+          var lFrom := lBand["from"];
+          var lTo := lBand["to"];
+          var lCaption := lBand["label"]:StringValue;
+          if not ((lFrom is JsonFloatValue) or (lFrom is JsonIntegerValue)) or
+             not ((lTo is JsonFloatValue) or (lTo is JsonIntegerValue)) then exit nil;
+          if (lFrom.FloatValue < 0) or (lFrom.FloatValue > lTo.FloatValue) or (lTo.FloatValue * lScale > 100) then exit nil;
+          lGuides.Append('<div class="growth-band" style="left:' + Convert.ToString(lFrom.FloatValue * lScale) + '%;width:' + Convert.ToString((lTo.FloatValue-lFrom.FloatValue) * lScale) + '%"><span>' + Escape(coalesce(lCaption, "")) + '</span></div>');
         end;
         if lProps.ContainsKey(":reference") then
           lGuides.Append('<div class="growth-reference" style="left:' + Convert.ToString(lReference * lScale) + '%"><span>' + Escape(coalesce(lProps["reference-label"], "")) + '</span></div>');
@@ -102,20 +121,26 @@ type
       var lHtml := new StringBuilder;
       lHtml.Append('<div class="' + lClasses + '">');
       if lGuides.Length > 0 then lHtml.Append('<div class="growth-guides">' + lGuides.ToString + '</div>');
+      {$IF TOFFEE}
       var lFormat := new NSNumberFormatter;
       lFormat.locale := new NSLocale withLocaleIdentifier("en_GB");
       lFormat.numberStyle := NSNumberFormatterStyle.DecimalStyle;
+      {$ENDIF}
       var lDecimals := Convert.TryToInt32(coalesce(lProps[":decimals"], "0"));
       if not assigned(lDecimals) or (lDecimals < 0) or (lDecimals > 10) then exit nil;
+      {$IF TOFFEE}
       lFormat.minimumFractionDigits := lDecimals;
       lFormat.maximumFractionDigits := lDecimals;
+      {$ENDIF}
       for each lRow: JsonObject in lRows do begin
         var lLabel := Escape(lRow["label"].StringValue);
         var lFill := Fill(lRow);
         if lBars then begin
           var lValue := lRow["value"].FloatValue;
           var lPct := if lMax > 0 then Math.Max(0.0, lValue) / lMax * (100.0 / 1.08) else 0.0;
-          var lText := Escape(lFormat.stringFromNumber(NSNumber.numberWithDouble(lValue)) + coalesce(lProps["unit"], ""));
+          var lText := Escape(
+            {$IF TOFFEE}lFormat.stringFromNumber(NSNumber.numberWithDouble(lValue))
+            {$ELSE}lValue.ToString('N' + lDecimals.ToString, System.Globalization.CultureInfo.InvariantCulture){$ENDIF} + coalesce(lProps["unit"], ""));
           if lProps.ContainsKey("signed") and (lValue > 0) then lText := "+" + lText;
           if lHorizontal then begin
             var lNote := Escape(coalesce(lRow["note"]:StringValue, ""));

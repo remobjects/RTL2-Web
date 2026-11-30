@@ -1,4 +1,4 @@
-namespace RemObjects.Elements.Slides;
+﻿namespace RemObjects.Elements.Slides;
 
 uses RemObjects.Elements.RTL.Markdown;
 
@@ -6,7 +6,7 @@ type
   SlideReveals = assembly class
   private
 
-    field fPrefix := "ESPReveal" + (NSUUID.UUID.UUIDString as String).Replace("-", "");
+    field fPrefix := "ESPReveal" + Guid.NewGuid.ToString.Replace("-", "");
     field fReplacements := new Dictionary<String, String>;
     field fOpen := new Stack<tuple of (String, String, String)>;
     field fInQuote: Boolean;
@@ -615,15 +615,17 @@ type
     property TranslationLanguages: nullable String read fHeader["translations"];
 
     class field fSplitLanguage := Regex.FromPattern("^[a-z]{2,3}(-[a-z0-9]{2,8})*$"); private;
-    property SplitLanguages: ImmutableList<String> read GetSplitLanguages;
-    method GetSplitLanguages: not nullable List<String>; private;
+    property SplitLanguages: ImmutableList<String> read GetSplitLanguages(false);
+    property AudienceGridLanguages: ImmutableList<String> read GetSplitLanguages(true);
+    method GetSplitLanguages(aRequireGrid: Boolean): not nullable List<String>; private;
     begin
       result := new List<String>;
       for each lEntry in coalesce(fHeader["split"], "").Split(',') do begin
         var lCode := lEntry.Trim.ToLowerInvariant;
         if fSplitLanguage.IsMatch(lCode) and not result.Contains(lCode) then result.Add(lCode);
-        if result.Count = 4 then break;
+        if not aRequireGrid and (result.Count = 4) then break;
       end;
+      if aRequireGrid and ((result.Count < 2) or (result.Count > 4)) then result.RemoveAll;
     end;
 
     property DubbingEnabled: Boolean read (fHeader["dubbing"]:ToLowerInvariant = "true");
@@ -845,7 +847,7 @@ type
           end;
         end;
       end;
-      exit lStyle;
+      exit lStyle as not nullable;
     end;
 
   private
