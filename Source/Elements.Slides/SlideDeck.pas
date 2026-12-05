@@ -722,6 +722,16 @@ type
     method Render(aRoot, aFolder: not nullable String; aIncludeNotes: Boolean; aEncodeAsset: nullable SlideAssetEncoder;
       aInheritedStyle: nullable String; aInheritedFolder: not nullable String): not nullable JsonObject;
     begin
+      exit Render(aRoot, aFolder, aIncludeNotes, aEncodeAsset, aInheritedStyle, aInheritedFolder, 0);
+    end;
+
+    method Render(aRoot, aFolder: not nullable String; aIncludeNotes: Boolean; aEncodeAsset: nullable SlideAssetEncoder;
+      aInheritedStyle: nullable String; aInheritedFolder: not nullable String; aSlide: Integer): not nullable JsonObject;
+    begin
+      if (aSlide < 0) or (aSlide > Count) then
+        raise new Exception("Slide number is outside this deck.");
+      if (aSlide > 0) and fSlides[aSlide - 1].Hidden then
+        raise new Exception("Hidden slides have no audience preview.");
       var lStyle: nullable JsonObject;
       var lThemePackage: nullable SlideTheme;
       var lStyleFolder := if not assigned(StyleReference) and assigned(aInheritedStyle) then aInheritedFolder else aFolder;
@@ -762,8 +772,8 @@ type
       var lSlides := new JsonArray;
       var lContent := new SlideContent(aRoot, aFolder);
       var lThemeLayouts := if assigned(lThemePackage) then lThemePackage.Manifest["layouts"] as nullable JsonObject else nil;
-      for each lSlide in fSlides do begin
-        if lSlide.Hidden then
+      for each lSlide in fSlides index i do begin
+        if ((aSlide > 0) and (i + 1 <> aSlide)) or lSlide.Hidden then
           continue;
         var lLayout := coalesce(lSlide.Metadata["layout"], "default") as not nullable;
         var lRendered := RenderBody(lSlide.Source, lOptions, aIncludeNotes, lLayout, lThemeLayouts, lContent);

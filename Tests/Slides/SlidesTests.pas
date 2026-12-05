@@ -557,11 +557,24 @@ type
         Check.IsTrue(lHost.ExportAudienceHtml(lRoot, lPath).Contains("embedded snippet content"));
         Check.AreEqual(0, lHost.Port);
         Check.IsTrue(lHtml.Contains('id="exported-deck"'));
-        Check.IsTrue(lHtml.Contains('data:image/png;base64,'));
-        Check.IsTrue(lHtml.Contains('data:image/svg+xml;base64,'));
+        Check.IsFalse(lHtml.Contains('data:image/'));
+        Check.IsTrue(lHtml.Contains('shared%20art.svg'));
         Check.IsTrue(lHtml.Contains("embedded snippet content"));
         Check.IsFalse(lHtml.Contains("Private note"));
         Check.IsFalse(lHtml.Contains('src="slides.js"'));
+        var lOutput := Path.Combine(lRoot, 'audience.html');
+        lHost.WriteAudienceHtml(lRoot, lPath, lOutput);
+        var lExport := File.ReadText(lOutput);
+        Check.IsTrue(lExport.Contains('slide-assets-'));
+        Check.IsFalse(lExport.Contains('data:image/'));
+        var lPreviewFolder := Path.Combine(lRoot, 'preview');
+        Folder.Create(lPreviewFolder);
+        File.WriteText(SlideFiles.DeckSource(lPath), "# Other slide" + #10#10 + "![unused](other.svg)" + #10#10 + "---" + #10#10 + "# Selected slide");
+        SlideFiles.CreateNew(Path.Combine(lRoot, "other.svg"), "<svg/>");
+        var lPreview := lHost.PreviewAudienceHtml(lRoot, lPath, 2, lPreviewFolder);
+        Check.IsTrue(lPreview.Contains("Selected slide"));
+        Check.IsFalse(lPreview.Contains("Other slide"));
+        Check.IsFalse(Folder.GetFiles(lPreviewFolder).Any(f -> f.EndsWith(".svg")));
       finally
         Folder.Delete(lRoot);
       end;

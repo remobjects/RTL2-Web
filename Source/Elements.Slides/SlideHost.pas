@@ -386,6 +386,46 @@ type
     method ExportAudienceHtml(aRoot, aPath: not nullable String; aFallbackStyle: nullable String;
       aSnapshotAsset: nullable SlideAssetEncoder; aFallbackFolder: not nullable String): not nullable String;
     begin
+      exit AudienceHtml(aRoot, aPath, aFallbackStyle, aSnapshotAsset, aFallbackFolder, 0);
+    end;
+
+    method PreviewAudienceHtml(aRoot, aPath: not nullable String; aSlide: Integer; aAssetsFolder: not nullable String): not nullable String;
+    begin
+      if aSlide < 1 then raise new Exception("Slide number is outside this deck.");
+      exit AudienceHtml(aRoot, aPath, nil, AssetFiles(aAssetsFolder, ""), SlideFiles.DeckFolder(aPath), aSlide);
+    end;
+
+    method WriteAudienceHtml(aRoot, aPath, aDestination: not nullable String);
+    begin
+      // Publish the HTML only after its companion files are complete.
+      var lName := "slide-assets-" + Guid.NewGuid.ToString;
+      var lFolder := Path.Combine(Path.GetParentDirectory(aDestination), lName);
+      Folder.Create(lFolder);
+      try
+        var lHtml := ExportAudienceHtml(aRoot, aPath, nil, AssetFiles(lFolder, lName + "/"));
+        SlideFiles.WriteAtomically(aDestination, lHtml);
+      except
+        Folder.Delete(lFolder);
+        raise;
+      end;
+    end;
+
+    class method AssetFiles(aAssetsFolder, aPrefix: not nullable String): not nullable SlideAssetEncoder; private;
+    begin
+      var lFiles := new Dictionary<String, String>;
+      exit (aFile, aType) -> begin
+        if not lFiles.ContainsKey(aFile) then begin
+          var lName := lFiles.Count.ToString + Path.GetExtension(aFile);
+          File.CopyTo(aFile, Path.Combine(aAssetsFolder, lName));
+          lFiles[aFile] := lName;
+        end;
+        exit aPrefix + lFiles[aFile];
+      end;
+    end;
+
+    method AudienceHtml(aRoot, aPath: not nullable String; aFallbackStyle: nullable String;
+      aSnapshotAsset: nullable SlideAssetEncoder; aFallbackFolder: not nullable String; aSlide: Integer): not nullable String; private;
+    begin
       var lRoot := SlideFiles.CanonicalPath(aRoot);
       var lPath := SlideFiles.CanonicalPath(aPath);
       if not SlideFiles.IsWithin(lRoot, lPath) or not SlideFiles.DeckExists(lPath) then
@@ -394,18 +434,10 @@ type
       var lDeck := new SlideDeck(File.ReadText(SlideFiles.DeckSource(lPath)) as not nullable);
       if (lDeck.Count = 0) or (lDeck.Diagnostics.Count > 0) then
         raise new Exception("The deck must contain at least one slide and have balanced code fences and comments.");
-      var lAssets := new Dictionary<String, String>;
-      var lEncode: SlideAssetEncoder := (aFile, aType) -> begin
-        var lUrl := lAssets[aFile];
-        if not assigned(lUrl) then begin
-          lUrl := "data:" + aType + ";base64," + Convert.ToBase64String(File.ReadBytes(aFile));
-          lAssets[aFile] := lUrl;
-        end;
-        exit lUrl as not nullable;
-      end;
+      var lEncode: SlideAssetEncoder := (aFile, aType) -> Url.UrlWithFilePath(aFile).ToAbsoluteString as not nullable;
       if assigned(aSnapshotAsset) then
         lEncode := aSnapshotAsset;
-      var lData := lDeck.Render(lRoot, SlideFiles.DeckFolder(lPath), false, lEncode, aFallbackStyle, aFallbackFolder);
+      var lData := lDeck.Render(lRoot, SlideFiles.DeckFolder(lPath), false, lEncode, aFallbackStyle, aFallbackFolder, aSlide);
       if assigned(lData["styleError"]) then
         raise new Exception(lData["styleError"].StringValue);
       if (lData["slides"] as JsonArray).Count = 0 then
@@ -427,9 +459,7 @@ type
         lScripts := lScripts + ExportScript(Markdown.MermaidRuntimeJavaScript, lNonce);
       lScripts := lScripts + ExportScript(File.ReadText(Path.Combine(fResources, "slides.js")) as not nullable, lNonce);
 
-      var lPolicySources := 'default-src ''none''; base-uri ''none''; style-src ''unsafe-inline''; img-src data: https: http:; media-src data: https: http:; font-src data:;';
-      if assigned(aSnapshotAsset) then
-        lPolicySources := lPolicySources.Replace("data:", "data: file:");
+      var lPolicySources := 'default-src ''none''; base-uri ''none''; style-src ''unsafe-inline''; img-src ''self'' file: https: http:; media-src ''self'' file: https: http:; font-src ''self'' file:;';
       var lPolicy := '<meta http-equiv="Content-Security-Policy" content="' + lPolicySources + ' script-src ''nonce-' + lNonce + '''">';
       result := lTemplate.Replace("<head>", "<head>" + lPolicy)
         .Replace('<link rel="stylesheet" href="https://use.typekit.net/nbz6fkz.css">', '')
