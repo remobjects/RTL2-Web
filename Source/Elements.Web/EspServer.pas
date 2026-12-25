@@ -278,6 +278,22 @@ type
               else begin
 
                 if not TryServeStaticFile(lRequestPath, aEventArgs, aFactory) then begin
+                  // Site-owned pages and static files take precedence.
+                  var lProvider := lContext.Lifetime.SitemapProvider;
+                  if assigned(lProvider) and (lRequestPath = "/sitemap.xml") and
+                     (caseInsensitive(aEventArgs.Request.Header.RequestType) in ["get", "head"]) then begin
+                    WebContext.Current := lContext;
+                    try
+                      var lMap := new WebSitemap(lProvider.Origin);
+                      aFactory.CollectSitemapPages(lMap);
+                      lProvider.Customize(lMap);
+                      aEventArgs.Response.Header.SetHeaderValue("Content-Type", "application/xml; charset=utf-8");
+                      aEventArgs.Response.ContentString := lMap.ToXml;
+                    finally
+                      WebContext.Current := lPreviousContext;
+                    end;
+                    exit;
+                  end;
                   Log($"{lRequestPath} unknown path 404");
                   aEventArgs.Response.Header.SetHeaderValue("Content-Type", "text/html; charset=utf-8");
                   var lCode := if assigned(aErrorPath) then aErrorCode else 404;
@@ -1387,6 +1403,92 @@ type
 
   end;
 
+  // Providers receive a fresh collection for each request. Exclusions are
+  // evaluated last, including for paths added by dynamic catalogs.
+  WebSitemap = public class
+  private
+
+    fOrigin: not nullable String;
+    fPaths := new HashSet<String>;
+    fExcluded := new HashSet<String>;
+    fExcludedPages := new HashSet<String>;
+
+    method Included(aPath: not nullable String): Boolean;
+    begin
+      var lPath := aPath.ToLowerInvariant.TrimEnd('/');
+      if fExcludedPages.Contains(lPath) then
+        exit false;
+      for each lPrefix in fExcluded do
+        if (lPath = lPrefix) or lPath.StartsWith(lPrefix+"/") then
+          exit false;
+      exit true;
+    end;
+
+  public
+
+    constructor(aOrigin: not nullable String);
+    begin
+      fOrigin := aOrigin.TrimEnd('/');
+      {$IF ECHOES}
+      var lUri := new System.Uri(fOrigin, System.UriKind.Absolute);
+      if not (lUri.Scheme in ["http", "https"]) or (lUri.AbsolutePath ≠ "/") or
+         (length(lUri.UserInfo+lUri.Query+lUri.Fragment) > 0) then
+        raise new ArgumentException("Expected an HTTP or HTTPS sitemap origin.");
+      {$ENDIF}
+    end;
+
+    method Add(aPath: not nullable String);
+    begin
+      if not aPath.StartsWith("/") or aPath.Contains("//") or aPath.Contains("#") or aPath.Contains("?") then
+        raise new ArgumentException("Expected a root-relative canonical sitemap path.");
+      var lPath := aPath.ToLowerInvariant;
+      if lPath.StartsWith("/app_") or lPath.StartsWith("/bin/") or lPath.StartsWith("/.esp/") or
+         lPath.StartsWith("/__esp/") then
+        exit;
+      fPaths.Add(aPath);
+    end;
+
+    // Return a snapshot so a provider can expand the discovered pages by language.
+    property Paths: sequence of String read fPaths.Where(p -> Included(p)).ToList;
+
+    method ExcludePage(aPath: not nullable String);
+    begin
+      fExcludedPages.Add(aPath.TrimEnd('/').ToLowerInvariant);
+    end;
+
+    method Exclude(aPath: not nullable String);
+    begin
+      fExcluded.Add(aPath.TrimEnd('/').ToLowerInvariant);
+    end;
+
+    method ToXml: not nullable String;
+    begin
+      var lXml := new StringBuilder;
+      lXml.AppendLine('<?xml version="1.0" encoding="UTF-8"?>');
+      lXml.AppendLine('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
+      for each lPath in fPaths.OrderBy(p -> p) do
+        if Included(lPath) then
+          lXml.AppendLine("<url><loc>"+HttpUtility.HtmlEncode(fOrigin+lPath)+"</loc></url>");
+      lXml.AppendLine("</urlset>");
+      exit lXml.ToString;
+    end;
+
+  end;
+
+  WebSitemapProvider = public class
+  public
+
+    constructor(aOrigin: not nullable String);
+    begin
+      Origin := aOrigin;
+    end;
+
+    property Origin: not nullable String; readonly;
+
+    method Customize(aSitemap: not nullable WebSitemap); virtual; empty;
+
+  end;
+
   WebPageFactory = public abstract class
   public
     property PhysicalRootFolder: nullable String read nil; virtual;
@@ -1470,6 +1572,8 @@ type
       {$ENDIF}
     end;
 
+    method CollectSitemapPages(aSitemap: not nullable WebSitemap); virtual; empty;
+
     method FindClassForPath(aPath: not nullable String): nullable Object; abstract;
     method FindRedirectForPath(aPath: not nullable String): nullable String; abstract;
     method FindResourcesForPath(aPath: not nullable String): nullable String; virtual; empty;
@@ -1530,6 +1634,19 @@ type
   WebDeferredPageFactory = public class(WebCompositePageFactory)
   public
 
+    method AddSitemapPage(aPath: not nullable String);
+    begin
+      if fSealed then
+        raise new InvalidOperationException("A published ESP route table is immutable.");
+      fPages.Add(aPath);
+    end;
+
+    method CollectSitemapPages(aSitemap: not nullable WebSitemap); override;
+    begin
+      for each lPath in fPages do
+        aSitemap.Add(lPath);
+    end;
+
     method AddRoute(aPath: not nullable String);
     begin
       if fSealed then
@@ -1568,6 +1685,7 @@ type
 
   private
 
+    fPages := new HashSet<String>;
     fRoutes := new HashSet<String>;
     fRedirects := new Dictionary<String,String>;
     fSealed: Boolean;

@@ -1,5 +1,35 @@
 # Elements.Web
 
+## Directory URLs and sitemaps
+
+Use a matching EBuild and Elements.Web in compiled and live mode. Rebuild after changing route settings. Both features are opt-in and independent.
+
+Set `ESPSlashlessUrls` to `True` in the project's property group or in `esp.projectSettings` in Web.config. For `Catalog/Default.aspx`, GET and HEAD then serve `/catalog` and permanently redirect `/catalog/` to it, preserving the query string. The root remains `/`. ESP keeps the directory route for internal transfers and POST. A conflicting file route such as `Catalog.aspx` prevents publication in this mode.
+
+During migration, also set `ESPKeepDirectoryAliases` to `True` to serve both directory forms. This avoids loops for clients that cached the previous permanent redirect. Remove this setting after verifying the transition. ESP does not inject a base element. Use root-relative URLs where a link must resolve the same way on both pages.
+
+Register a provider during Application_Start to enable GET and HEAD at `/sitemap.xml`. A site-owned file or handler takes precedence. Use the public origin, including the scheme.
+
+```pascal
+Application.SitemapProvider := new SiteSitemap("https://example.org");
+```
+
+```pascal
+SiteSitemap = public class(WebSitemapProvider)
+public
+
+  method Customize(aSitemap: not nullable WebSitemap); override;
+  begin
+    aSitemap.Add("/catalog/item");
+    aSitemap.ExcludePage("/draft");
+    aSitemap.Exclude("/staff");
+  end;
+
+end;
+```
+
+Use WebSitemapProvider directly if automatic discovery is sufficient. ESP collects unambiguous ASPX page routes without rendering pages. Review `aSitemap.Paths` for site-specific access controls, redirects and noindex rules. ExcludePage removes one page. Exclude removes the entire section. Both apply to later additions too. Supply URL-escaped canonical paths without queries or fragments. The provider runs on each request.
+
 ## Response cookies
 
 `WebResponse.AppendCookie`, `WebResponse.SetCookie` and `WebCookieCollection.Add`

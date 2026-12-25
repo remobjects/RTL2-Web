@@ -459,6 +459,7 @@ type
 
   assembly
 
+    property SitemapProvider: nullable WebSitemapProvider;
     property ActiveLocalizationManager: ILocalizationManager read GetLocalizationManager write SetLocalizationManager;
 
     property Sessions := new SessionManager; readonly;
@@ -605,6 +606,7 @@ type
 
     property Values[aName: String]: nullable Object read CurrentValues[aName] write CurrentValues[aName]; default;
     property Keys: sequence of String read CurrentValues.Keys;
+    property SitemapProvider: nullable WebSitemapProvider read CurrentLifetime.SitemapProvider write CurrentLifetime.SitemapProvider;
     property ActiveLocalizationManager: ILocalizationManager read CurrentLifetime.ActiveLocalizationManager
       write CurrentLifetime.ActiveLocalizationManager;
 

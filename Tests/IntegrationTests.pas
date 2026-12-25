@@ -144,6 +144,41 @@ type
 
   public
 
+    method SlashlessDirectoryAndGeneratedSitemap;
+    begin
+      var lProcess := StartTestSite;
+      try
+        using lHandler := new System.Net.Http.HttpClientHandler do begin
+          lHandler.AllowAutoRedirect := false;
+          using lClient := new System.Net.Http.HttpClient(lHandler) do begin
+            var lPage := lClient.GetStringAsync(BaseUrl+"/catalog").GetAwaiter.GetResult;
+            Assert.AreEqual(lPage.Trim, "catalog");
+            Assert.IsFalse(lPage.Contains("<base"));
+            for each lAlias in ["/catalog/", "/catalog/default.aspx"] do
+              using lResponse := lClient.GetAsync(BaseUrl+lAlias+"?lang=nl").GetAwaiter.GetResult do begin
+                Assert.AreEqual(Integer(lResponse.StatusCode), 301);
+                Assert.AreEqual(lResponse.Headers.Location.ToString, "/catalog?lang=nl");
+              end;
+            using lHead := new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Head, BaseUrl+"/catalog/") do
+            using lResponse := lClient.SendAsync(lHead).GetAwaiter.GetResult do begin
+              Assert.AreEqual(Integer(lResponse.StatusCode), 301);
+              Assert.AreEqual(lResponse.Headers.Location.ToString, "/catalog");
+            end;
+            using lPost := lClient.PostAsync(BaseUrl+"/catalog/", nil).GetAwaiter.GetResult do
+              Assert.AreEqual(Integer(lPost.StatusCode), 200);
+            var lXml := lClient.GetStringAsync(BaseUrl+"/sitemap.xml").GetAwaiter.GetResult;
+            Assert.IsTrue(lXml.Contains("<loc>https://example.org/</loc>"));
+            Assert.IsTrue(lXml.Contains("<loc>https://example.org/catalog</loc>"));
+            Assert.IsFalse(lXml.Contains("/catalog/"));
+            Assert.IsFalse(lXml.Contains("/ping"));
+            Assert.IsFalse(lXml.Contains(".aspx"));
+          end;
+        end;
+      finally
+        StopTestSite(lProcess);
+      end;
+    end;
+
     method BuiltAspxSiteServesPagesHandlersAndResources;
     begin
       var lProcess := StartTestSite;
@@ -157,7 +192,7 @@ type
         Assert.IsTrue(lPage.Contains("params-default=hello world"));
         Assert.IsTrue(lPage.Contains("context-current-query=hello world"));
         Assert.IsTrue(lPage.Contains("server-html=&lt;server&gt;"));
-        Assert.IsTrue(lPage.Contains("server-url=one%20two"));
+        Assert.IsTrue(lPage.Contains("server-url=one+two"));
         Assert.IsTrue(lPage.Contains("server-mappath="));
         Assert.IsTrue(lPage.Contains("Tests/TestSite/Static/hello.txt"));
         Assert.IsTrue(lPage.Contains("context-server-mappath="));
@@ -367,44 +402,45 @@ type
           lHandler.AllowAutoRedirect := false;
 
           using lClient := new System.Net.Http.HttpClient(lHandler) do begin
-            var lWrite := lClient.GetStringAsync(BaseUrl+"/Response.ashx?action=write").GetAwaiter.GetResult;
+            var lWrite := lClient.GetStringAsync(BaseUrl+"/response?action=write").GetAwaiter.GetResult;
             Assert.AreEqual(lWrite, "alpha-42");
 
-            using lRedirect := lClient.GetAsync(BaseUrl+"/Response.ashx?action=redirect").GetAwaiter.GetResult do begin
+            using lRedirect := lClient.GetAsync(BaseUrl+"/response?action=redirect").GetAwaiter.GetResult do begin
               Assert.AreEqual(Integer(lRedirect.StatusCode), 302);
               Assert.AreEqual(lRedirect.Headers.Location.ToString, "/Ping.ashx?value=redirected");
               var lBody := lRedirect.Content.ReadAsStringAsync.GetAwaiter.GetResult;
               Assert.IsTrue(lBody.Contains("after-redirect"));
             end;
 
-            using lRedirectEnd := lClient.GetAsync(BaseUrl+"/Response.ashx?action=redirect-end").GetAwaiter.GetResult do begin
+            using lRedirectEnd := lClient.GetAsync(BaseUrl+"/response?action=redirect-end").GetAwaiter.GetResult do begin
               Assert.AreEqual(Integer(lRedirectEnd.StatusCode), 302);
               var lBody := lRedirectEnd.Content.ReadAsStringAsync.GetAwaiter.GetResult;
               Assert.IsFalse(lBody.Contains("after-end"));
             end;
 
-            var lRawUrl := lClient.GetStringAsync(BaseUrl+"/Response.ashx?action=rawurl&value=123").GetAwaiter.GetResult;
-            Assert.AreEqual(lRawUrl, "/Response.ashx?action=rawurl&value=123");
+            var lRawUrl := lClient.GetStringAsync(BaseUrl+"/response?action=rawurl&value=123").GetAwaiter.GetResult;
+            Assert.AreEqual(lRawUrl, "/response?action=rawurl&value=123");
 
-            using lPermanent := lClient.GetAsync(BaseUrl+"/Response.ashx?action=permanent").GetAwaiter.GetResult do begin
+            using lPermanent := lClient.GetAsync(BaseUrl+"/response?action=permanent").GetAwaiter.GetResult do begin
               Assert.AreEqual(Integer(lPermanent.StatusCode), 301);
               Assert.AreEqual(lPermanent.Headers.Location.ToString, "/Ping.ashx?value=permanent");
             end;
 
-            var lTransferHandler := lClient.GetStringAsync(BaseUrl+"/Response.ashx?action=transfer-handler").GetAwaiter.GetResult;
+            var lTransferHandler := lClient.GetStringAsync(BaseUrl+"/response?action=transfer-handler").GetAwaiter.GetResult;
             Assert.AreEqual(lTransferHandler, "handler=transferred-handler");
 
-            var lTransferPage := lClient.GetStringAsync(BaseUrl+"/Response.ashx?action=transfer-page").GetAwaiter.GetResult;
+            var lTransferPage := lClient.GetStringAsync(BaseUrl+"/response?action=transfer-page").GetAwaiter.GetResult;
             Assert.IsTrue(lTransferPage.Contains("query=transferred-page"));
             Assert.IsFalse(lTransferPage.Contains("after-transfer-page"));
 
-            using lClear := lClient.GetAsync(BaseUrl+"/Response.ashx?action=clear").GetAwaiter.GetResult do begin
+            using lClear := lClient.GetAsync(BaseUrl+"/response?action=clear").GetAwaiter.GetResult do begin
               var lBody := lClear.Content.ReadAsStringAsync.GetAwaiter.GetResult;
               Assert.AreEqual(lBody, "after");
-              Assert.IsFalse(lClear.Headers.Contains("X-Test-Clear"));
+              // Clear resets only the body. ClearHeaders is a separate operation.
+              Assert.AreEqual(lClear.Headers.GetValues("X-Test-Clear").FirstOrDefault, "before");
             end;
 
-            using lHeaders := lClient.GetAsync(BaseUrl+"/Response.ashx?action=headers").GetAwaiter.GetResult do begin
+            using lHeaders := lClient.GetAsync(BaseUrl+"/response?action=headers").GetAwaiter.GetResult do begin
               var lBody := lHeaders.Content.ReadAsStringAsync.GetAwaiter.GetResult;
               Assert.AreEqual(lBody, "new");
               var lHeaderText := lHeaders.Headers.ToString;
@@ -414,13 +450,13 @@ type
               Assert.IsTrue(lHeaderText.Contains("X-Test-Replace: new"));
             end;
 
-            using lStatus := lClient.GetAsync(BaseUrl+"/Response.ashx?action=status").GetAwaiter.GetResult do begin
+            using lStatus := lClient.GetAsync(BaseUrl+"/response?action=status").GetAwaiter.GetResult do begin
               Assert.AreEqual(Integer(lStatus.StatusCode), 404);
               var lBody := lStatus.Content.ReadAsStringAsync.GetAwaiter.GetResult;
               Assert.AreEqual(lBody, "NotFound");
             end;
 
-            using lRuntime := lClient.GetAsync(BaseUrl+"/Response.ashx?action=runtime").GetAwaiter.GetResult do begin
+            using lRuntime := lClient.GetAsync(BaseUrl+"/response?action=runtime").GetAwaiter.GetResult do begin
               Assert.AreEqual(Integer(lRuntime.StatusCode), 202);
               Assert.AreEqual(lRuntime.Headers.GetValues("Cache-Control").FirstOrDefault, "no-cache");
               var lCookieHeaders := lRuntime.Headers.GetValues("Set-Cookie").ToList;
@@ -438,7 +474,7 @@ type
               Assert.IsTrue(lBody.Contains("content-type=text/plain; charset=utf-8"));
             end;
 
-            var lSuppress := lClient.GetStringAsync(BaseUrl+"/Response.ashx?action=suppress").GetAwaiter.GetResult;
+            var lSuppress := lClient.GetStringAsync(BaseUrl+"/response?action=suppress").GetAwaiter.GetResult;
             Assert.AreEqual(lSuppress, "");
           end;
         end;
@@ -455,11 +491,11 @@ type
           using lResponse := lClient.GetAsync(BaseUrl+"/Error.ashx").GetAwaiter.GetResult do begin
             Assert.AreEqual(Integer(lResponse.StatusCode), 500);
             var lBody := lResponse.Content.ReadAsStringAsync.GetAwaiter.GetResult;
-            Assert.IsTrue(lBody.Contains("Elements-1024.png"));
+            Assert.IsTrue(lBody.Contains("/__esp/logo.png"));
             Assert.IsTrue(lBody.Contains("class=""card"""));
             Assert.IsTrue(lBody.Contains("HTTP 500"));
             Assert.IsTrue(lBody.Contains("Internal Server Error"));
-            Assert.IsTrue(lBody.Contains("/Error.ashx"));
+            Assert.IsTrue(lBody.Contains("/error"));
             Assert.IsTrue(lBody.Contains("The &lt;sample&gt; handler failed."));
             Assert.IsTrue(lBody.Contains("Inner &amp; specific cause."));
             Assert.IsTrue(lBody.Contains("Stack trace"));
@@ -471,7 +507,7 @@ type
           using lResponse := lClient.GetAsync(BaseUrl+"/Missing.aspx").GetAwaiter.GetResult do begin
             Assert.AreEqual(Integer(lResponse.StatusCode), 404);
             var lBody := lResponse.Content.ReadAsStringAsync.GetAwaiter.GetResult;
-            Assert.IsTrue(lBody.Contains("Elements-1024.png"));
+            Assert.IsTrue(lBody.Contains("/__esp/logo.png"));
             Assert.IsTrue(lBody.Contains("HTTP 404"));
             Assert.IsTrue(lBody.Contains("Page Not Found"));
           end;

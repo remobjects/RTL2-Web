@@ -9,6 +9,33 @@ type
   ResponseTests = public class(Test)
   public
 
+    method SitemapCombinesAndFiltersRoutes;
+    begin
+      var lMap := new WebSitemap("https://example.org");
+      lMap.Add("/");
+      lMap.Add("/apps");
+      lMap.Add("/apps");
+      lMap.Add("/private/demo");
+      lMap.Exclude("/private");
+      lMap.Add("/private/another");
+      lMap.Add("/privately");
+      lMap.Add("/App_Private/hidden");
+      lMap.ExcludePage("/section");
+      lMap.Add("/section");
+      lMap.Add("/section/public");
+      lMap.Add("/a&b");
+      var lXml := lMap.ToXml;
+      Assert.IsTrue(lXml.Contains("<loc>https://example.org/</loc>"));
+      Assert.IsTrue(lXml.Contains("/privately</loc>"));
+      Assert.IsFalse(lXml.Contains("hidden"));
+      Assert.IsFalse(lXml.Contains("/section</loc>"));
+      Assert.IsTrue(lXml.Contains("/section/public</loc>"));
+      Assert.IsTrue(lXml.Contains("/a&amp;b</loc>"));
+      Assert.IsFalse(lXml.Contains("/private/"));
+      Assert.AreEqual(lXml.IndexOf("/apps"), lXml.LastIndexOf("/apps"));
+      Assert.IsTrue(lXml.Contains("/apps</loc>"));
+    end;
+
     method JsonErrorsAndFormContentTypes;
     begin
       var lReservation := new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);

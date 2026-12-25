@@ -11,6 +11,7 @@
     <TargetFramework>.NETCore8.0</TargetFramework>
     <DefaultUses>RemObjects.Elements.RTL</DefaultUses>
     <EnableASPX>True</EnableASPX>
+    <ESPSlashlessUrls>True</ESPSlashlessUrls>
     <ESPMode>Standalone</ESPMode>
   </PropertyGroup>
   <PropertyGroup Condition=" '$(Configuration)' == 'Debug' ">
@@ -52,6 +53,8 @@
   <ItemGroup>
     <Compile Include="AutoWire.aspx.pas" />
     <Compile Include="Lifecycle.aspx.pas" />
+    <None Include="Global.asax" />
+    <None Include="Catalog\Default.aspx" />
     <None Include="Default.aspx" />
     <None Include="AutoWire.aspx" />
     <None Include="Lifecycle.aspx" />
