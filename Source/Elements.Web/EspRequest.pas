@@ -69,7 +69,11 @@ type
     property Page: Page read assembly write;
     property Context: nullable WebContext read assembly write;
 
+    {$IF COOPER}
+    property HttpMethodMode: HttpRequestMode read HttpRequestMode(Integer(HttpServerRequest.Header.Mode));
+    {$ELSE}
     property HttpMethodMode: HttpRequestMode read HttpServerRequest.Header.Mode;
+    {$ENDIF}
 
     //
     // From System.Web.Request
