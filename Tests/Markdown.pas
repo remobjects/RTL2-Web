@@ -233,6 +233,34 @@ type
       Check.IsTrue(Markdown.ToHtml("<span>safe caller choice</span>", lOptions).Contains("<span>safe caller choice</span>"));
     end;
 
+    // Docs mix HTML lists with Markdown labels, fenced examples and nested parameters.
+    method RendersRawHtmlListsWithoutExtraLineBreaks;
+    begin
+      var lSource := 'Intro' + #10 + '<ul>' + #10 + '<li>' + #10 + 'Syntax:' + #10 + #10 +
+        '```sql' + #10 + '{AddTime(date, interval, interval_type)}' + #10 + '```' + #10 +
+        '</li>' + #10 + '<li>' + #10 + 'Parameters:' + #10 + '<ul>' + #10 +
+        '<li>**date** - a valid date</li>' + #10 + '</ul>' + #10 + '</li>' + #10 + '</ul>' + #10 + 'After';
+      var lOptions := new MarkdownOptions(AllowRawHtml := true);
+      var lHtml := Markdown.ToHtml(lSource, lOptions);
+      Check.IsTrue(lHtml.Contains('<p>Intro</p>' + #10 + '<ul>' + #10 + '<li>' + #10 + '<p>Syntax:</p>'));
+      Check.IsTrue(lHtml.Contains('<pre><code class="language-sql">{AddTime(date, interval, interval_type)}</code></pre>' + #10 + '</li>'));
+      Check.IsTrue(lHtml.Contains('<p>Parameters:</p>' + #10 + '<ul>' + #10 + '<li><strong>date</strong> - a valid date</li>'));
+      Check.IsTrue(lHtml.Contains('</ul>' + #10 + '</li>' + #10 + '</ul>' + #10 + '<p>After</p>'));
+      Check.IsFalse(lHtml.Contains('<br />'));
+      Check.IsTrue(Markdown.ToHtml(lSource).Contains('&lt;li&gt;'));
+    end;
+
+    method KeepsHtmlListHandlingScopedToListTags;
+    begin
+      var lOptions := new MarkdownOptions(AllowRawHtml := true);
+      var lHtml := Markdown.ToHtml('  <OL start="2">' + #10 + '<LI>See [example](#example)' + #10 +
+        '```html' + #10 + '<li>' + #10 + '```' + #10 + '</LI>' + #10 + '</OL>', lOptions);
+      Check.IsTrue(lHtml.Contains('<OL start="2">' + #10 + '<LI>See <a href="#example">example</a>'));
+      Check.IsTrue(lHtml.Contains('<pre><code class="language-html">&lt;li&gt;</code></pre>' + #10 + '</LI>'));
+      Check.AreEqual('<p><literal>text</literal><br />' + #10 + 'next line</p>' + #10,
+        Markdown.ToHtml('<literal>text</literal>' + #10 + 'next line', lOptions));
+    end;
+
     method NestsReleaseNoteBulletsInsideTheirParent;
     begin
       var lSource := "## New in Elements 14 rev1, November 6" + #10 + #10 +

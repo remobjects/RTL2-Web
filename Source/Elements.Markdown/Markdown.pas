@@ -1227,6 +1227,21 @@ type
       aOutput.Append("</ul>" + #10);
     end;
 
+    // List tags separate blocks. Treating their source newlines as hard breaks
+    // leaves an empty line beside the marker and between adjacent items.
+    class method IsHtmlListLine(aLine: not nullable String): Boolean;
+    begin
+      var lLine := aLine.TrimStart as not nullable;
+      if not lLine.StartsWith('<') or (RawHtmlEnd(lLine, 0) < 0) then
+        exit false;
+      var lStart := if lLine.StartsWith('</') then 2 else 1;
+      var lEnd := lStart;
+      while IsHtmlTagNameCharacter(lLine[lEnd]) do
+        inc(lEnd);
+      var lName := lLine.Substring(lStart, lEnd - lStart).ToLowerInvariant;
+      result := (lName = 'ul') or (lName = 'ol') or (lName = 'li');
+    end;
+
     class method FilteredHtmlBlock(aLine: not nullable String; aOptions: not nullable MarkdownOptions;
       aFootnotes: nullable MarkdownFootnotes; aClosingTags: not nullable Stack<String>;
       aOutput: nullable StringBuilder): Boolean;
@@ -1318,6 +1333,11 @@ type
           inc(i);
           continue;
         end;
+        if aOptions.AllowRawHtml and IsHtmlListLine(lLines[i]) then begin
+          lOutput.Append(&Inline(lLines[i], aOptions, aFootnotes)).Append(#10);
+          inc(i);
+          continue;
+        end;
         var lHeadingText: String;
         var lLevel := HeadingLevel(lLines[i], out lHeadingText, aOptions.UseLegacyHeadingIds);
         if (lLevel = 0) and aOptions.UseLegacyHeadingIds and (i + 1 < lLines.Count) and
@@ -1398,7 +1418,7 @@ type
             var lInterruptHeadingText: String;
             if HeadingLevel(lLines[i], out lInterruptHeadingText, aOptions.UseLegacyHeadingIds) > 0 then
               break;
-            if aOptions.AllowRawHtml and lLines[i]:TrimStart.StartsWith("<!--") then
+            if aOptions.AllowRawHtml and (lLines[i]:TrimStart.StartsWith("<!--") or IsHtmlListLine(lLines[i])) then
               break;
             var lInterruptIndent: Integer;
             var lInterruptText: String;
