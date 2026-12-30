@@ -51,6 +51,25 @@ type
       Check.IsTrue(Markdown.ToHtml('*a `*` b*').Contains('<em>a <code>*</code> b</em>'));
     end;
 
+    // Legacy docs use a delimiter-first table without a heading row, including inside HTML containers.
+    method RendersHeaderlessTables;
+    begin
+      var lOptions := new MarkdownOptions(AllowRawHtml := true);
+      var lSource := '<center>' + #10 + #10 + '| :---: | ---: |' + #10 +
+        '| [AddTime](#addtime) | `a|b` |' + #10 + '| **Date** | 2 |' + #10 + #10 + '</center>';
+      var lHtml := Markdown.ToHtml(lSource, lOptions);
+      Check.IsTrue(lHtml.Contains('<table><tbody>'));
+      Check.IsFalse(lHtml.Contains('<thead>'));
+      Check.IsTrue(lHtml.Contains('<td style="text-align: center;"><a href="#addtime">AddTime</a></td>'));
+      Check.IsTrue(lHtml.Contains('<td style="text-align: right;"><code>a|b</code></td>'));
+      Check.AreEqual(4, lHtml.Split('<td').Count - 1);
+      Check.IsTrue(lHtml.Contains('</tbody></table>'));
+      lOptions.EnableTables := false;
+      Check.IsFalse(Markdown.ToHtml(lSource, lOptions).Contains('<table>'));
+      Check.IsFalse(Markdown.ToHtml('| --- | --- |').Contains('<table>'));
+      Check.IsFalse(Markdown.ToHtml('```' + #10 + '| --- | --- |' + #10 + '| a | b |' + #10 + '```').Contains('<table>'));
+    end;
+
     method PreservesLiteralPipesInTableCells;
     begin
       var lHtml := Markdown.ToHtml('| Label | Value |' + #10 + '| :--- | ---: |' + #10 +

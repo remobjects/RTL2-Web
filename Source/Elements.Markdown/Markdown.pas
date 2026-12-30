@@ -1364,10 +1364,23 @@ type
           lOutput.Append("</blockquote>" + #10);
           continue;
         end;
-        if aOptions.EnableTables and (i + 1 < lLines.Count) and lLines[i].Contains("|") and IsTableDelimiter(lLines[i + 1]) then begin
-          var lHeaders := TableCells(lLines[i]); var lAlignments := TableAlignments(lLines[i + 1]); lOutput.Append("<table><thead><tr>");
-          for each lCell in lHeaders index lCellIndex do lOutput.Append("<th" + TableAlignmentAttribute(lAlignments, lCellIndex) + ">" + &Inline(lCell, aOptions, aFootnotes) + "</th>");
-          lOutput.Append("</tr></thead><tbody>" + #10); i := i + 2;
+        if aOptions.EnableTables and (i + 1 < lLines.Count) and lLines[i].Contains("|") and
+          (IsTableDelimiter(lLines[i + 1]) or (IsTableDelimiter(lLines[i]) and lLines[i + 1].Contains("|"))) then begin
+          // MarkdownDeep also accepts a delimiter-first table with no header row.
+          var lHeaderless := IsTableDelimiter(lLines[i]);
+          var lAlignments := TableAlignments(lLines[if lHeaderless then i else i + 1]);
+          lOutput.Append("<table>");
+          if lHeaderless then begin
+            inc(i);
+          end
+          else begin
+            lOutput.Append("<thead><tr>");
+            for each lCell in TableCells(lLines[i]) index lCellIndex do
+              lOutput.Append("<th" + TableAlignmentAttribute(lAlignments, lCellIndex) + ">" + &Inline(lCell, aOptions, aFootnotes) + "</th>");
+            lOutput.Append("</tr></thead>");
+            i := i + 2;
+          end;
+          lOutput.Append("<tbody>" + #10);
           while (i < lLines.Count) and lLines[i].Contains("|") and not IsBlank(lLines[i]) do begin var lCells := TableCells(lLines[i]); lOutput.Append("<tr>"); for each lCell in lCells index lCellIndex do lOutput.Append("<td" + TableAlignmentAttribute(lAlignments, lCellIndex) + ">" + &Inline(lCell, aOptions, aFootnotes) + "</td>"); lOutput.Append("</tr>" + #10); inc(i); end;
           lOutput.Append("</tbody></table>" + #10); continue;
         end;
